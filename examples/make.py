@@ -20,7 +20,7 @@ def wave(rate, frames, start=None):
 if __name__ == "__main__":
     folder = Path(sys.argv[1])
     folder.mkdir()
-    for name in ("pass.json", "fail.json", "channels.json", "handoff.json"):
+    for name in ("pass.json", "fail.json", "channels.json", "handoff.json", "cross-folder.json"):
         (folder / name).write_bytes(Path(__file__).with_name(name).read_bytes())
     (folder / "ref.wav").write_bytes(wave(48000, 4800, 48000))
     (folder / "plain.wav").write_bytes(wave(48000, 4800))

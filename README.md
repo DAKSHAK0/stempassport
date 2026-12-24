@@ -106,7 +106,7 @@ python3 stempack_check.py demo/handoff.json --handoff --json
 1/2 failed
 ```
 
-Only `--handoff` scans the missing file's own directory for unlisted, portable
+By default, `--handoff` scans the missing file's own directory for unlisted, portable
 regular WAV, WAVE, BWF or RF64 files. A proposal requires matching sample rate,
 duration, verified BWF start and any specified channel count. An otherwise
 matching file with unknown start blocks a unique proposal. Multiple candidates,
@@ -114,6 +114,25 @@ a source shared by two targets, and conflicting manifest names also block it.
 Each missing JSON row gains a `handoff.status`, with `source` only for a
 suggestion. The row's `path` is the target. Review the source yourself.
 Metadata cannot prove which take it contains. No files are moved or written.
+
+### Look across folders in a single project
+
+After the quickstart, compare these two dry runs. The first checks only the
+expected folder. The second finds `ref.wav` as a possible source for
+`Delivery/Lead.wav` even though the delivery folder is missing. Both exit 1.
+
+```sh
+python3 stempack_check.py demo/cross-folder.json --handoff
+python3 stempack_check.py demo/cross-folder.json --handoff --cross-folder --json
+```
+
+Use `--cross-folder` only with a manifest in a dedicated project directory.
+The search starts at that directory and includes its portable subfolders.
+It skips symlinks and Windows reparse points. A linked manifest or root is
+refused. Matching files in other folders count toward ambiguity even if
+there is a local match. A filesystem error during the scan suppresses all
+proposals with `project scan incomplete`. Suggested paths are relative to the
+manifest directory. No directories are created.
 
 ### Share an offline receipt
 

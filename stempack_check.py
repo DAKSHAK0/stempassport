@@ -187,7 +187,11 @@ def read_wave(stream):
     return rate, data_size // block, start, channels
 
 
-def inspect(root, name, spec, spellings, listed, directories):
+def is_link(info):
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
+
+
+def inspect(root, name, spec, spellings, listed, directories, *, scanning=False):
     errors = []
     row = dict(path=name, channels=None, sample_rate=None, duration_frames=None,
                start_samples=None, alignment="unknown", errors=errors)
@@ -214,7 +218,7 @@ def inspect(root, name, spec, spellings, listed, directories):
         for part in name.split("/"):
             path /= part
             info = path.lstat()
-            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0):
+            if is_link(info):
                 errors.append("link disallowed")
                 return row
             if os.name == "nt" or sys.platform == "darwin":
@@ -230,9 +234,13 @@ def inspect(root, name, spec, spellings, listed, directories):
         with path.open("rb") as stream:
             rate, frames, start, channels = read_wave(stream)
     except (FileNotFoundError, NotADirectoryError):
+        if scanning:
+            raise
         errors.append("missing file")
         return row
     except (OSError, ValueError, struct.error) as exc:
+        if scanning and isinstance(exc, OSError):
+            raise
         errors.append(f"cannot read WAV ({getattr(exc, 'strerror', None) or exc})")
         return row
 
@@ -253,7 +261,39 @@ def inspect(root, name, spec, spellings, listed, directories):
     return row
 
 
-def handoff(root, rows, spec, directories):
+def find_candidates(root, parent, spec, listed, directories, recursive):
+    """Read each eligible header once. Propagate scan failures rather than break ties."""
+    pending = [parent]
+    candidates = []
+    while pending:
+        folder = pending.pop()
+        directory = root / folder
+        if directory not in directories:
+            directories[directory] = set(os.listdir(directory))
+        for entry in directories[directory]:
+            if not portable(entry):
+                continue
+            name = f"{folder}/{entry}" if folder else entry
+            if recursive:
+                info = (directory / entry).lstat()
+                if is_link(info):
+                    continue
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(name)
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+            if not entry.lower().endswith((".wav", ".wave", ".bwf", ".rf64")):
+                continue
+            if unicodedata.normalize("NFC", name.casefold()) in listed:
+                continue
+            candidate = inspect(root, name, spec, {}, set(), directories, scanning=recursive)
+            if not candidate["errors"]:
+                candidates.append(candidate)
+    return candidates
+
+
+def handoff(root, rows, spec, directories, cross_folder=False):
     """Annotate missing rows only. A suggestion never clears validation errors."""
     missing = [row for row in rows if row["errors"] == ["missing file"]]
     if not missing:
@@ -268,30 +308,17 @@ def handoff(root, rows, spec, directories):
     folders = {}
     claims = Counter()
     for row in missing:
-        parent = row["path"].rpartition("/")[0]
+        parent = "" if cross_folder else row["path"].rpartition("/")[0]
         if parent not in folders:
             try:
-                directory = root / parent
-                if directory not in directories:
-                    directories[directory] = set(os.listdir(directory))
-                entries = directories[directory]
+                folders[parent] = find_candidates(root, parent, spec, listed, directories,
+                                                  cross_folder)
             except OSError:
                 folders[parent] = None
-            else:
-                candidates = []
-                for entry in entries:
-                    name = f"{parent}/{entry}" if parent else entry
-                    if not entry.lower().endswith((".wav", ".wave", ".bwf", ".rf64")):
-                        continue
-                    if unicodedata.normalize("NFC", name.casefold()) in listed:
-                        continue
-                    candidate = inspect(root, name, spec, {}, set(), directories)
-                    if not candidate["errors"]:
-                        candidates.append(candidate)
-                folders[parent] = candidates
 
         if folders[parent] is None:
-            row["handoff"] = {"status": "folder unavailable"}
+            status = "project scan incomplete" if cross_folder else "folder unavailable"
+            row["handoff"] = {"status": status}
             continue
         channels = spec.get("channels", {}).get(row["path"])
         matches = [item for item in folders[parent]
@@ -355,12 +382,19 @@ def main():
                         help="fail files with unknown start metadata")
     parser.add_argument("--handoff", action="store_true",
                         help="look for possible renames beside missing files (dry run only)")
+    parser.add_argument("--cross-folder", action="store_true",
+                        help="with --handoff, search the manifest folder and its subfolders")
     parser.add_argument("--receipt", action="store_true",
                         help="include header measurements and exact timing differences")
     args = parser.parse_args()
+    if args.cross_folder and not args.handoff:
+        parser.error("--cross-folder requires --handoff")
     # Redirected output on Windows may use a legacy code page.
     sys.stdout.reconfigure(errors="backslashreplace")
     try:
+        if args.cross_folder and (is_link(args.manifest.parent.lstat())
+                                  or is_link(args.manifest.lstat())):
+            raise ValueError("cross-folder search requires a non-link root and manifest")
         spec = manifest(args.manifest)
     except (OSError, ValueError, RecursionError) as exc:
         print(json.dumps({"error": str(exc)}) if args.json else f"ERROR {exc}")
@@ -370,7 +404,7 @@ def main():
     rows = [inspect(args.manifest.parent, name, spec, spellings, listed, directories)
             for name in spec["files"]]
     if args.handoff:
-        handoff(args.manifest.parent, rows, spec, directories)
+        handoff(args.manifest.parent, rows, spec, directories, args.cross_folder)
     if args.require_start:
         for row in rows:
             if row["alignment"] == "unknown" and not row["errors"]:

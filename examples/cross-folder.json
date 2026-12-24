@@ -1,0 +1,7 @@
+{
+  "sample_rate": 48000,
+  "duration_frames": 4800,
+  "start_samples": 48000,
+  "files": ["Delivery/Lead.wav", "plain.wav"],
+  "channels": {"Delivery/Lead.wav": 1}
+}

@@ -70,9 +70,9 @@ class Check(unittest.TestCase):
             ["missing file"], ["nonportable path"]])
         self.assertEqual(before, snapshot())
 
-    def handoff(self, spec):
+    def handoff(self, spec, *options):
         (self.pack / "scan.json").write_text(json.dumps(spec))
-        report = json.loads(self.cli(1, "scan.json", "--handoff", "--json"))
+        report = json.loads(self.cli(1, "scan.json", "--handoff", "--json", *options))
         return [row["handoff"] for row in report["files"] if "handoff" in row]
 
     def test_handoff_read_only(self):
@@ -115,6 +115,70 @@ class Check(unittest.TestCase):
         self.assertEqual(self.handoff(spec), [{"status": "suggestion", "source": "Room A/old.WAV"}])
         spec["files"] = ["Absent/target.wav"]
         self.assertEqual(self.handoff(spec), [{"status": "folder unavailable"}])
+
+    def test_cross_folder_scope(self):
+        spec = dict(self.spec, files=["Room A/Lead.wav", "plain.wav", "ref.wav"])
+        (self.pack / "Room A").mkdir()
+        source = "Room B/Takes/Café.wav"
+        path = self.pack / source
+        path.parent.mkdir(parents=True)
+        path.write_bytes(wave(48000, 4800, 48000))
+        source = next(path.parent.iterdir()).relative_to(self.pack).as_posix()
+        before = path.stat().st_mtime_ns, path.read_bytes()
+        self.assertEqual(self.handoff(spec), [{"status": "no match"}])
+        self.assertEqual(self.handoff(spec, "--cross-folder", "--receipt"),
+                         [{"status": "suggestion", "source": source}])
+        text = self.cli(1, "scan.json", "--handoff", "--cross-folder")
+        self.assertIn(f'"{source}" -> "Room A/Lead.wav"', text)
+        self.assertIn("missing file", text)
+        self.assertEqual(before, (path.stat().st_mtime_ns, path.read_bytes()))
+        self.assertFalse((self.pack / "Room A/Lead.wav").exists())
+
+        sibling = "Room A/Café.wav"
+        (self.pack / sibling).write_bytes(path.read_bytes())
+        sibling = next((self.pack / "Room A").iterdir()).relative_to(self.pack).as_posix()
+        self.assertEqual(self.handoff(spec), [{"status": "suggestion", "source": sibling}])
+        self.assertEqual(self.handoff(spec, "--cross-folder"),
+                         [{"status": "ambiguous", "count": 2}])
+
+    def test_cross_folder_claims(self):
+        spec = dict(self.spec, files=["A/Lead.wav", "B/Lead.wav", "plain.wav"])
+        self.assertEqual(self.handoff(spec, "--cross-folder"),
+                         [{"status": "shared candidate"}] * 2)
+        spec["channels"] = {"B/Lead.wav": 2}
+        self.assertEqual(self.handoff(spec, "--cross-folder"),
+                         [{"status": "suggestion", "source": "ref.wav"}, {"status": "no match"}])
+        spec["files"].remove("plain.wav")
+        self.assertEqual(self.handoff(spec, "--cross-folder")[0],
+                         {"status": "ambiguous", "count": 2})
+
+    def test_cross_folder_boundary(self):
+        # Both sides of the boundary are inside this test's silent fixture pack.
+        project = self.pack / "Delivery"
+        project.mkdir()
+        spec = dict(self.spec, files=["Lead.wav", "../ref.wav"])
+        manifest = project / "pack.json"
+        manifest.write_text(json.dumps(spec))
+        args = ("Delivery/pack.json", "--handoff", "--cross-folder", "--json")
+        rows = json.loads(self.cli(1, *args))["files"]
+        self.assertEqual(rows[0]["handoff"], {"status": "no match"})
+        self.assertNotIn("handoff", rows[1])
+
+    def test_cross_folder_links(self):
+        project = self.pack / "Delivery"
+        project.mkdir()
+        manifest = project / "pack.json"
+        manifest.write_text(json.dumps(dict(self.spec, files=["Lead.wav"])))
+        args = ("Delivery/pack.json", "--handoff", "--cross-folder", "--json")
+        try:
+            (project / "loop").symlink_to(self.pack, target_is_directory=True)
+            (project / "link.wav").symlink_to(self.pack / "ref.wav")
+            (project / "link.json").symlink_to(manifest)
+        except OSError:
+            self.skipTest("cannot create symbolic link")
+        row, = json.loads(self.cli(1, *args))["files"]
+        self.assertEqual(row["handoff"], {"status": "no match"})
+        self.assertIn("non-link", self.cli(2, "Delivery/link.json", *args[1:]))
 
     def test_handoff_ignores_links(self):
         try:
