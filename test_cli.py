@@ -198,6 +198,48 @@ class Check(unittest.TestCase):
     def compare(self, code, before, after):
         return json.loads(self.invoke(code, "--compare", before, after, "--json"))
 
+    def test_html_demo(self):
+        folder = ROOT / "examples" / "receipts"
+        before, after = folder / "before.json", folder / "after.json"
+        output = self.pack / "delivery review.html"
+        result = self.invoke(1, "--compare", before, after, "--json", "--html", output)
+        self.assertEqual(json.loads(result), self.compare(1, before, after))
+        page = output.read_text(encoding="utf-8")
+        for group in ("new", "resolved", "persistent", "unverified"):
+            self.assertEqual(page.count(f'<span class="{group}">{group.title()}</span>'), 1)
+        for label in ("Lead vocal.wav", "Room pair.wav", "+1/48 ms", "-50 ms",
+                      "Unknown", "No target", "default-src 'none'"):
+            self.assertIn(label, page)
+        self.assertNotIn("<script", page)
+
+    def test_html_compatible_only_and_no_overwrite(self):
+        good = self.save_summary("good.json", 0)
+        strict = self.save_summary("strict.json", 1, "pass.json", "--require-start")
+        output = self.pack / "report.html"
+        for other in (strict, self.pack / "pass.json"):
+            error = self.invoke(2, "--compare", good, other, "--html", output, "--json")
+            self.assertIn("incompatible", json.loads(error)["error"])
+            self.assertFalse(output.exists())
+        self.invoke(0, "--compare", good, good, "--html", output)
+        for existing in (output, good):
+            original = existing.read_bytes()
+            self.invoke(2, "--compare", good, good, "--html", existing)
+            self.assertEqual(existing.read_bytes(), original)
+
+    def test_html_excludes_free_text(self):
+        path = self.save_summary("strict.json", 1, "pass.json", "--require-start")
+        data = json.loads(path.read_bytes())
+        for row in data["files"]:
+            row["path"] = "Café " + row["path"]
+            row["errors"] = ["<script>private</script>" for _ in row["errors"]]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        output = self.pack / "report.html"
+        self.invoke(1, "--compare", path, path, "--html", output)
+        page = output.read_text(encoding="utf-8")
+        self.assertIn("Café plain.wav", page)
+        self.assertIn("Start metadata", page)
+        self.assertNotIn("private", page)
+
     def test_compare_revisions(self):
         folder = self.pack / "receipts"
         subprocess.run([sys.executable, ROOT / "examples/revisions.py", folder], check=True)

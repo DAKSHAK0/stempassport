@@ -1,0 +1,49 @@
+{
+  "expected": {
+    "sample_rate": 48000,
+    "duration_frames": 4800,
+    "start_samples": 48000
+  },
+  "failed": 1,
+  "files": [
+    {
+      "path": "Lead vocal.wav",
+      "channels": 1,
+      "sample_rate": 48000,
+      "duration_frames": 2400,
+      "start_samples": 48001,
+      "alignment": "mismatch",
+      "errors": [
+        "duration mismatch",
+        "start mismatch"
+      ],
+      "failed_checks": [
+        "duration_frames",
+        "start_samples"
+      ],
+      "duration_delta_ms": "-50",
+      "start_delta_ms": "1/48"
+    },
+    {
+      "path": "Room pair.wav",
+      "channels": 2,
+      "sample_rate": 48000,
+      "duration_frames": 4800,
+      "start_samples": null,
+      "alignment": "unknown",
+      "errors": [],
+      "failed_checks": [],
+      "duration_delta_ms": "0",
+      "start_delta_ms": null
+    }
+  ],
+  "summary": {
+    "require_start": false,
+    "total_issues": 2,
+    "by_check": {
+      "duration_frames": 1,
+      "start_samples": 1
+    },
+    "unknown_starts": 1
+  }
+}

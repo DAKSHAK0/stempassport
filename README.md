@@ -1,8 +1,37 @@
 # StemPack Check
 
-Check a folder of integer PCM or 32-bit float WAV stems before handing it off. One local Python script
-reads the manifest and file headers. It never edits media, creates reports on
-disk or contacts a service. Python 3.10+ with the standard library is sufficient.
+Check a folder of integer PCM or 32-bit float WAV stems before handing it off. The CLI
+reads local manifests and headers without editing media or contacting a service.
+It prints to stdout by default. Python 3.10+ and the standard library are sufficient.
+
+## One-minute demo · Compare two deliveries
+
+**Turn two saved receipts into one offline HTML report that shows which checks
+changed and exactly how far each Broadcast Wave start is from target.**
+
+From the repository root, run this with the included synthetic JSON receipts.
+No WAVs are needed. On Windows, use `python` in place of `python3`.
+
+```sh
+python3 stempack_check.py --compare examples/receipts/before.json examples/receipts/after.json --html handoff.html
+```
+
+Open `handoff.html` in a browser. Both deliveries have two failures, but the
+second has a different problem.
+
+| Check | Before | After | Result |
+| --- | --- | --- | --- |
+| Lead vocal rate | 44,100 Hz | 48,000 Hz | Resolved |
+| Lead vocal duration | 50 ms short | 50 ms short | Persistent |
+| Lead vocal BWF start | On target | One sample late (+1/48 ms) | New |
+| Room pair BWF start | On target | Unknown | Unverified |
+
+**Exit 1 is expected** because issues remain. Add `--json` to keep stdout
+machine-readable. Incompatible receipts exit 2 without creating a report.
+Use a fresh output name each time. Existing files are never overwritten.
+Keep `handoff_html.py` beside the CLI for export. The finished HTML stands
+alone, contains relative filenames and measurements, and needs no scripts
+or network access. Review filenames before sharing.
 
 ## Quickstart
 

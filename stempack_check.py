@@ -452,7 +452,7 @@ def load_summary(path):
     return report["expected"], strict, {row["path"]: row for row in rows}
 
 
-def compare_receipts(paths, as_json):
+def compare_receipts(paths, as_json, html_path=None):
     old_spec, old_strict, old = load_summary(paths[0])
     spec, strict, current = load_summary(paths[1])
     if old_spec != spec or old.keys() != current.keys():
@@ -477,6 +477,11 @@ def compare_receipts(paths, as_json):
             else:
                 group = "resolved"
             changes[group].append({"path": name, "check": check})
+    if html_path:
+        from handoff_html import render
+        page = render(spec, strict, old, current, changes)
+        with html_path.open("x", encoding="utf-8", newline="\n") as output:
+            output.write(page)
     if as_json:
         print(json.dumps(changes, indent=2))
     else:
@@ -491,6 +496,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compare", nargs=2, type=Path, metavar=("BEFORE", "AFTER"),
                         help="compare saved --summary --json receipts without reading stems")
+    parser.add_argument("--html", type=Path, metavar="FILE",
+                        help="with --compare, create a new standalone HTML report")
     parser.add_argument("manifest", nargs="?", type=Path, help="JSON file relative to which stems are resolved")
     parser.add_argument("--json", action="store_true", help="emit machine-readable results")
     parser.add_argument("--require-start", action="store_true",
@@ -507,7 +514,9 @@ def main():
     if args.compare:
         if any((args.manifest, args.summary, args.receipt, args.require_start,
                 args.handoff, args.cross_folder)):
-            parser.error("--compare accepts only two receipts and optional --json")
+            parser.error("--compare accepts only two receipts, --json and --html FILE")
+    elif args.html:
+        parser.error("--html requires --compare BEFORE AFTER")
     elif not args.manifest:
         parser.error("a manifest or --compare BEFORE AFTER is required")
     if args.summary:
@@ -518,7 +527,7 @@ def main():
     sys.stdout.reconfigure(errors="backslashreplace")
     try:
         if args.compare:
-            return compare_receipts(args.compare, args.json)
+            return compare_receipts(args.compare, args.json, args.html)
         if args.cross_folder and (is_link(args.manifest.parent.lstat())
                                   or is_link(args.manifest.lstat())):
             raise ValueError("cross-folder search requires a non-link root and manifest")
