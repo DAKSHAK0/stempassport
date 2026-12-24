@@ -1,0 +1,97 @@
+# StemPack Check
+
+Check a folder of PCM WAV stems before handing it off. One local Python script
+reads the manifest and file headers. It never edits media, creates reports on
+disk or contacts a service. Python 3.10+ with the standard library is sufficient.
+
+## Quickstart
+
+From the repository root, use a fresh `demo` folder.
+Only the example builder writes fixtures. It refuses to replace a directory.
+
+```sh
+python3 examples/make.py demo
+python3 stempack_check.py demo/pass.json
+python3 stempack_check.py demo/pass.json --json
+python3 -m unittest -v
+python3 stempack_check.py demo/fail.json
+```
+
+The passing check exits 0 and prints
+
+```text
+"ref.wav"  OK  alignment=match
+"plain.wav"  OK  alignment=unknown
+0/2 failed
+```
+
+The last command intentionally exits 1 and prints
+
+```text
+"wrong.wav"  sample rate mismatch, duration mismatch, start mismatch  alignment=mismatch
+"missing.wav"  missing file  alignment=unknown
+"../outside.wav"  nonportable path  alignment=unknown
+3/3 failed
+```
+
+## Check your files
+
+Place a UTF-8 JSON manifest in the stem folder and run
+`python3 stempack_check.py /path/to/pack/manifest.json --json`.
+All four fields are required. Every listed stem shares the same target.
+
+```json
+{
+  "sample_rate": 48000,
+  "duration_frames": 4800,
+  "start_samples": 48000,
+  "files": ["ref.wav", "room/plain.wav"]
+}
+```
+
+- Give the rate in Hz and duration in sample frames per channel. Both are
+  positive integers. Here each stem should last 0.1 seconds.
+- Give the first sample's position since midnight in samples at the target
+  rate. Here the target is one second. Duration and start are compared as
+  exact times, even when a file has the wrong rate. A one-sample difference fails.
+- Use forward slashes and relative names with exact case. Each component may
+  contain 1–255 ASCII letters, digits, spaces, periods, underscores, hyphens
+  or parentheses. Trailing spaces or periods, Windows device names, duplicate
+  paths, case collisions and symlinks below the root fail. Unlisted files
+  are ignored. The check does not guarantee platform-specific path length limits.
+
+JSON on stdout includes `expected`, a count of failed files in `failed`, and
+ordered `files` with observed values at each file's own rate, `alignment` and
+`errors`. Unavailable measurements are null. Exit 0 means no known errors,
+1 means one or more files failed, and 2 means invocation or manifest error.
+Manifest errors with `--json` produce an object with an `error` string.
+
+### Strict handoff
+
+Run `python3 stempack_check.py demo/pass.json --require-start` to require
+evidence for every start. The same example now exits 1. Add `--json` for CI.
+
+```text
+"ref.wav"  OK  alignment=match
+"plain.wav"  start unavailable  alignment=unknown
+1/2 failed
+```
+
+An absent timestamp stays unknown even when the target is midnight.
+
+## Limits
+
+- Supports little-endian RIFF WAVE with one integer PCM format (tag 1,
+  8/16/24/32 bit) and one data chunk. Float, extensible WAV, RF64 and other
+  containers fail. Checks chunk lengths and frame layout without decoding audio.
+- Start comes only from one structurally usable Broadcast Wave `bext` chunk
+  (versions 0–2, at least 602 bytes). See [EBU Tech 3285](https://tech.ebu.ch/docs/tech/tech3285.pdf#page=11).
+  Missing, short, duplicate, unsupported or out-of-day references yield
+  `unknown` without failing the file. Explicit zero means midnight. Verify
+  that your exporter writes meaningful references and uses the same clock.
+  The checker cannot detect placeholder timestamps, different dates, leading
+  silence or audible sync problems.
+- Use a trusted, stationary folder. Path checks do not protect against
+  concurrent filesystem changes. The test suite uses temporary silent fixtures.
+
+MIT licensed. No third-party code is bundled.

@@ -1,0 +1,186 @@
+"""Read-only PCM WAV stem validator."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import struct
+import sys
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate manifest key")
+        result[key] = value
+    return result
+
+
+def manifest(path):
+    spec = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    if not isinstance(spec, dict) or set(spec) != {
+        "sample_rate", "duration_frames", "start_samples", "files"
+    }:
+        raise ValueError("expected sample_rate, duration_frames, start_samples and files")
+    for key in ("sample_rate", "duration_frames", "start_samples"):
+        if type(spec[key]) is not int or spec[key] < (0 if key == "start_samples" else 1):
+            raise ValueError(f"invalid {key}")
+    if spec["start_samples"] >= 86400 * spec["sample_rate"]:
+        raise ValueError("start_samples exceeds one day")
+    files = spec["files"]
+    if not isinstance(files, list) or not files or not all(isinstance(p, str) for p in files):
+        raise ValueError("files must be a nonempty list of strings")
+    return spec
+
+
+def portable(name):
+    # Conservative ASCII subset shared by common desktop filesystems.
+    for part in name.split("/"):
+        if not re.fullmatch(r"[A-Za-z0-9_.() -]{1,255}", part) or part.endswith((" ", ".")):
+            return False
+        base = part.split(".")[0].rstrip().upper()
+        if re.fullmatch(r"CON|AUX|PRN|NUL|COM[1-9]|LPT[1-9]", base):
+            return False
+    return True
+
+
+def read_wave(stream):
+    """Walk RIFF chunks without loading sample data."""
+    size = os.fstat(stream.fileno()).st_size
+    header = stream.read(12)
+    if len(header) != 12 or header[:4] != b"RIFF" or header[8:] != b"WAVE":
+        raise ValueError("expected RIFF WAVE")
+    if int.from_bytes(header[4:8], "little") + 8 != size:
+        raise ValueError("RIFF length mismatch")
+
+    fmt = data_size = start = None
+    references = 0
+    while stream.tell() < size:
+        if size - stream.tell() < 8:
+            raise ValueError("short chunk header")
+        tag, length = struct.unpack("<4sI", stream.read(8))
+        end = stream.tell() + length + length % 2
+        if end > size:
+            raise ValueError("truncated chunk or missing pad byte")
+        if tag == b"fmt ":
+            if fmt is not None or length < 16:
+                raise ValueError("invalid or duplicate format")
+            fmt = struct.unpack("<HHIIHH", stream.read(16))
+        elif tag == b"data":
+            if data_size is not None:
+                raise ValueError("multiple data chunks")
+            data_size = length
+        elif tag == b"bext":
+            references += 1
+            if length >= 602:
+                stream.seek(338, 1)
+                offset, version = struct.unpack("<QH", stream.read(10))
+                if version <= 2:
+                    start = offset
+        stream.seek(end)
+
+    if fmt is None or data_size is None:
+        raise ValueError("missing format or data")
+    codec, channels, rate, byte_rate, block, bits = fmt
+    if codec != 1 or bits not in (8, 16, 24, 32):
+        raise ValueError("expected integer PCM WAV")
+    if (not channels or not rate or block != channels * (bits // 8)
+            or byte_rate != rate * block or data_size % block):
+        raise ValueError("inconsistent PCM layout")
+    if references != 1 or start is None or start >= rate * 86400:
+        start = None
+    return rate, data_size // block, start
+
+
+def inspect(root, name, spec, spellings, listed):
+    errors = []
+    row = dict(path=name, sample_rate=None, duration_frames=None,
+               start_samples=None, alignment="unknown", errors=errors)
+    if not portable(name):
+        errors.append("nonportable path")
+        return row
+    path = root
+    try:
+        for part in name.split("/"):
+            path /= part
+            key = str(path).lower()
+            if spellings.setdefault(key, str(path)) != str(path):
+                errors.append("path case collision")
+                return row
+        if name in listed:
+            errors.append("duplicate path")
+            return row
+        listed.add(name)
+        path = root
+        for part in name.split("/"):
+            path /= part
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0):
+                errors.append("link disallowed")
+                return row
+            if os.name == "nt" or sys.platform == "darwin":
+                if part in os.listdir(path.parent):
+                    continue
+                errors.append("incorrect path spelling")
+                return row
+        if not stat.S_ISREG(info.st_mode):
+            errors.append("expected regular file")
+            return row
+        with path.open("rb") as stream:
+            rate, frames, start = read_wave(stream)
+    except (FileNotFoundError, NotADirectoryError):
+        errors.append("missing file")
+        return row
+    except (OSError, ValueError, struct.error) as exc:
+        errors.append(f"cannot read WAV ({getattr(exc, 'strerror', None) or exc})")
+        return row
+
+    row.update(sample_rate=rate, duration_frames=frames, start_samples=start)
+    expected = spec["sample_rate"]
+    if rate != expected:
+        errors.append("sample rate mismatch")
+    if frames * expected != spec["duration_frames"] * rate:
+        errors.append("duration mismatch")
+    if start is not None:
+        aligned = start * expected == spec["start_samples"] * rate
+        row["alignment"] = "match" if aligned else "mismatch"
+        if not aligned:
+            errors.append("start mismatch")
+    return row
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path, help="JSON file relative to which stems are resolved")
+    parser.add_argument("--json", action="store_true", help="emit machine-readable results")
+    parser.add_argument("--require-start", action="store_true",
+                        help="fail files with unknown start metadata")
+    args = parser.parse_args()
+    try:
+        spec = manifest(args.manifest)
+    except (OSError, ValueError, RecursionError) as exc:
+        print(json.dumps({"error": str(exc)}) if args.json else f"ERROR {exc}")
+        return 2
+
+    spellings, listed = {}, set()
+    rows = [inspect(args.manifest.parent, name, spec, spellings, listed) for name in spec["files"]]
+    if args.require_start:
+        for row in rows:
+            if row["alignment"] == "unknown" and not row["errors"]:
+                row["errors"].append("start unavailable")
+    failures = sum(bool(row["errors"]) for row in rows)
+    if args.json:
+        expected = {k: v for k, v in spec.items() if k != "files"}
+        print(json.dumps(dict(expected=expected, failed=failures, files=rows), indent=2))
+    else:
+        for row in rows:
+            outcome = ", ".join(row["errors"]) or "OK"
+            print(f"{json.dumps(row['path'])}  {outcome}  alignment={row['alignment']}")
+        print(f"{failures}/{len(rows)} failed")
+    return int(bool(failures))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

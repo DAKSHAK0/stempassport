@@ -1,0 +1,6 @@
+{
+  "sample_rate": 48000,
+  "duration_frames": 4800,
+  "start_samples": 48000,
+  "files": ["wrong.wav", "missing.wav", "../outside.wav"]
+}
