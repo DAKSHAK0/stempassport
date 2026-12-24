@@ -54,11 +54,19 @@ class Check(unittest.TestCase):
         rows = self.rows(0, files)
         self.assertEqual([r["channels"] for r in rows], [1, 2, 1])
         self.assertEqual(rows[1]["alignment"], "unknown")
-        self.spec["channels"]["plain.wav"] = 2
+        self.spec["channels"] = {"pair.wav": 1}
+        pair = self.rows(1, files)[1]
+        self.assertEqual(pair["errors"], ["channel count mismatch (expected 1, got 2)"])
+        self.assertEqual(pair["alignment"], "unknown")
+        self.spec["channels"] = {"plain.wav": 2}
         report = self.rows(1, files)
         self.assertEqual(report[2]["errors"], ["channel count mismatch (expected 2, got 1)"])
         self.assertEqual(report[2]["alignment"], "unknown")
         self.assertIn("expected 2, got 1", self.cli(1, "test.json"))
+
+    def test_channel_example(self):
+        output = self.cli(1, "channels.json")
+        self.assertIn("channel count mismatch (expected 2, got 1)  alignment=unknown", output)
 
     def test_invalid_channels(self):
         for counts in (None, {"typo.wav": 2}, {"ref.wav": True}, {"ref.wav": 0},
@@ -122,6 +130,15 @@ class Check(unittest.TestCase):
             self.skipTest("cannot create symbolic link")
         row, = self.rows(1, ["link/ref.wav"])
         self.assertEqual(row["errors"], ["link disallowed"])
+
+    def test_data_before_format(self):
+        raw = wave(48000, 4800)
+        # The silent fixture has a 12-byte header and a 24-byte fmt chunk.
+        (self.pack / "reversed.wav").write_bytes(raw[:12] + raw[36:] + raw[12:36])
+        row, = self.rows(1, ["reversed.wav"])
+        self.assertIn("data before format", row["errors"][0])
+        self.assertIsNone(row["channels"])
+        self.assertEqual(row["alignment"], "unknown")
 
     def test_truncated(self):
         (self.pack / "bad.wav").write_bytes(wave(48000, 4800)[:-1])

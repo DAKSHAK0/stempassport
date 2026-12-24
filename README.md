@@ -70,6 +70,14 @@ when unreadable. A mismatch fails with the expected and actual counts.
 Two channels alone cannot establish speaker order or distinguish stereo
 from dual mono.
 
+After the quickstart, run `python3 stempack_check.py demo/channels.json`.
+This manifest requests two channels for the mono fixture. The command exits 1.
+
+```text
+"plain.wav"  channel count mismatch (expected 2, got 1)  alignment=unknown
+1/1 failed
+```
+
 JSON on stdout includes `expected`, a count of failed files in `failed`, and
 ordered `files` with observed values at each file's own rate, `alignment` and
 `errors`. Unavailable measurements are null. Exit 0 means no known errors,
@@ -97,7 +105,8 @@ An absent timestamp stays unknown even when the target is midnight.
 - Start comes only from one structurally usable Broadcast Wave `bext` chunk
   (versions 0–2, at least 602 bytes). See [EBU Tech 3285](https://tech.ebu.ch/docs/tech/tech3285.pdf#page=11).
   Missing, short, duplicate, unsupported or out-of-day references yield
-  `unknown` without failing the file. Explicit zero means midnight. Verify
+  `unknown`. Unknown starts pass by default and fail with `--require-start`.
+  Explicit zero means midnight. Verify
   that your exporter writes meaningful references and uses the same clock.
   The checker cannot detect placeholder timestamps, different dates, leading
   silence or audible sync problems.

@@ -74,6 +74,8 @@ def read_wave(stream):
                 raise ValueError("invalid or duplicate format")
             fmt = struct.unpack("<HHIIHH", stream.read(16))
         elif tag == b"data":
+            if fmt is None:
+                raise ValueError("data before format")
             if data_size is not None:
                 raise ValueError("multiple data chunks")
             data_size = length
