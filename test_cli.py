@@ -57,7 +57,10 @@ class Check(unittest.TestCase):
             return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.pack.iterdir()}
         before = snapshot()
         self.assertIn("0/2 failed", self.cli(0))
-        self.assertIn("3/3 failed", self.cli(1, "fail.json"))
+        failure = self.cli(1, "fail.json")
+        self.assertIn("3/3 failed", failure)
+        self.assertIn('"wrong.wav"  sample rate mismatch (expected 48000 Hz, got 44100 Hz), '
+                      'duration mismatch, start mismatch', failure)
         report = json.loads(self.cli(1, "fail.json", "--json"))
         self.assertEqual(report["failed"], 3)
         self.assertEqual([r["errors"] for r in report["files"]], [
@@ -100,6 +103,14 @@ class Check(unittest.TestCase):
         self.assertEqual(ref["alignment"], "match")
         self.assertIsNone(plain["start_samples"])
         self.assertEqual(plain["alignment"], "unknown")
+
+    def test_sample_rate_diagnostic(self):
+        self.spec.update(sample_rate=96000, duration_frames=9600, start_samples=96000)
+        row, = self.rows(1, ["ref.wav"])
+        self.assertEqual(row["errors"], ["sample rate mismatch"])
+        self.assertEqual(row["sample_rate"], 48000)
+        self.assertIn('"ref.wav"  sample rate mismatch (expected 96000 Hz, got 48000 Hz)'
+                      '  alignment=match', self.cli(1, "test.json"))
 
     def test_exact_scaling(self):
         (self.pack / "other.wav").write_bytes(wave(44100, 4410, 44100))

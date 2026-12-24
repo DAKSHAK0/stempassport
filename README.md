@@ -30,7 +30,7 @@ The passing check exits 0 and prints
 The last command intentionally exits 1 and prints
 
 ```text
-"wrong.wav"  sample rate mismatch, duration mismatch, start mismatch  alignment=mismatch
+"wrong.wav"  sample rate mismatch (expected 48000 Hz, got 44100 Hz), duration mismatch, start mismatch  alignment=mismatch
 "missing.wav"  missing file  alignment=unknown
 "../outside.wav"  nonportable path  alignment=unknown
 3/3 failed

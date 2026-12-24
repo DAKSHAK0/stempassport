@@ -265,7 +265,11 @@ def main():
         print(json.dumps(dict(expected=expected, failed=failures, files=rows), indent=2))
     else:
         for row in rows:
-            outcome = ", ".join(row["errors"]) or "OK"
+            outcome = ", ".join(
+                f"{error} (expected {spec['sample_rate']} Hz, got {row['sample_rate']} Hz)"
+                if error == "sample rate mismatch" else error
+                for error in row["errors"]
+            ) or "OK"
             print(f"{json.dumps(row['path'])}  {outcome}  alignment={row['alignment']}")
         print(f"{failures}/{len(rows)} failed")
     return int(bool(failures))
