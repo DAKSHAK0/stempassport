@@ -67,7 +67,7 @@ def read_format(stream, length):
         if subtype not in (PCM_SUBTYPE, FLOAT_SUBTYPE):
             raise ValueError("unsupported WAV subtype")
         codec = 3 if subtype == FLOAT_SUBTYPE else 1
-        if not 1 <= valid <= bits:
+        if codec == 1 and not 1 <= valid <= bits:
             raise ValueError("invalid PCM precision")
         # Zero leaves speaker positions unspecified. Only standard positions are supported.
         if mask and (mask & ~0x3FFFF or mask.bit_count() != channels):
@@ -82,7 +82,7 @@ def read_format(stream, length):
         raise ValueError("expected 32-bit IEEE float")
     if bits not in (8, 16, 24, 32):
         raise ValueError("unsupported PCM container width")
-    return channels, rate, byte_rate, block, bits
+    return codec, channels, rate, byte_rate, block, bits
 
 
 def read_ds64(stream, size):
@@ -114,7 +114,7 @@ def read_wave(stream):
     elif int.from_bytes(header[4:8], "little") + 8 != size:
         raise ValueError("RIFF length mismatch")
 
-    fmt = data_size = start = None
+    fmt = data_size = start = fact = None
     references = 0
     while stream.tell() < size:
         if size - stream.tell() < 8:
@@ -142,6 +142,10 @@ def read_wave(stream):
             if data_size is not None:
                 raise ValueError("multiple data chunks")
             data_size = length
+        elif tag == b"fact":
+            if fact is not None or length < 4:
+                raise ValueError("short or duplicate fact chunk")
+            fact = int.from_bytes(stream.read(4), "little")
         elif tag == b"bext":
             references += 1
             if length >= 602:
@@ -153,12 +157,16 @@ def read_wave(stream):
 
     if fmt is None or data_size is None:
         raise ValueError("missing format or data")
-    channels, rate, byte_rate, block, bits = fmt
+    codec, channels, rate, byte_rate, block, bits = fmt
     if (not channels or not rate or block != channels * (bits // 8)
             or byte_rate != rate * block or data_size % block):
         raise ValueError("inconsistent PCM layout")
     if rf64 and frames and frames != data_size // block:
         raise ValueError("ds64 sample count mismatch")
+    # RF64 writers may redirect the fact count to the checked ds64 fields.
+    if codec == 3 and fact and not (rf64 and fact == 0xFFFFFFFF):
+        if fact != data_size // block:
+            raise ValueError(f"fact declares {fact} frames, data contains {data_size // block}")
     if references != 1 or start is None or start >= rate * 86400:
         start = None
     return rate, data_size // block, start, channels

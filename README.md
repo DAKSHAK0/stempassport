@@ -104,6 +104,9 @@ An absent timestamp stays unknown even when the target is midnight.
   headers can declare integer PCM (8/16/24/32-bit containers) or 32-bit IEEE
   float. Classic float accepts a 16-byte format or 18 bytes with zero extra size.
   64-bit float and compressed WAV are unsupported.
+- For float WAVs, a nonzero `fact` frame count must agree with the data length.
+  Missing or zero counts leave the data length authoritative. RF64 may use
+  `0xFFFFFFFF` in `fact` to refer to `ds64`. Short or duplicate `fact` chunks fail.
 - [RF64](https://tech.ebu.ch/docs/tech/tech3306v1_1.pdf#page=8) requires a
   leading 28-byte `ds64` chunk and `0xFFFFFFFF` file and data size markers.
   The checker verifies file bounds and any nonzero frame count, skipping audio

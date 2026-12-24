@@ -166,6 +166,33 @@ class Check(unittest.TestCase):
             self.assertEqual([r["alignment"] for r in rows], ["unknown", "unknown", "match"])
             self.assertEqual(path.read_bytes(), raw)
 
+    def test_float_fact(self):
+        fmt = chunk(b"fmt ", struct.pack("<HHIIHH", 3, 2, 48000, 384000, 8, 32))
+        data = chunk(b"data", bytes(4800 * 8))
+        path = self.pack / "float.wav"
+        for count in (0, 4799, 4800, 0xFFFFFFFF):
+            fact = chunk(b"fact", struct.pack("<I", count))
+            path.write_bytes(chunk(b"RIFF", b"WAVE" + fmt + data + fact))
+            invalid = count not in (0, 4800)
+            row, = self.rows(int(invalid), [path.name])
+            if invalid:
+                self.assertIn(f"fact declares {count} frames, data contains 4800", row["errors"][0])
+                self.assertIsNone(row["duration_frames"])
+
+        duplicate = chunk(b"fact", struct.pack("<I", 4800)) * 2
+        for bad in (chunk(b"fact", bytes(3)), duplicate):
+            path.write_bytes(chunk(b"RIFF", b"WAVE" + fmt + bad + data))
+            row, = self.rows(1, [path.name])
+            self.assertIn("short or duplicate fact", row["errors"][0])
+
+        # FFmpeg writes the RF64 placeholder in both fact and data.
+        marker = bytes.fromhex("ffffffff")
+        body = fmt + chunk(b"fact", marker) + b"data" + marker + data[8:]
+        fields = struct.pack("<QQQI", 40 + len(body), 4800 * 8, 4800, 0)
+        path.write_bytes(b"RF64" + marker + b"WAVE" + chunk(b"ds64", fields) + body)
+        row, = self.rows(0, [path.name])
+        self.assertEqual(row["duration_frames"], 4800)
+
     def test_bad_float_headers(self):
         for bits, block, suffix, reason in (
             (16, 4, b"", "32-bit IEEE float"),
@@ -199,6 +226,7 @@ class Check(unittest.TestCase):
             ({"extra": 21}, "extension length"),
             ({"extra": 23}, "extension length"),
             ({"subtype": 3}, "32-bit IEEE float"),
+            ({"subtype": 3, "valid": 33}, "32-bit IEEE float"),
             ({"tail": 0}, "unsupported WAV subtype"),
             ({"valid": 0}, "precision"),
             ({"valid": 33}, "precision"),
