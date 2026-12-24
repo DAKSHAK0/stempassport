@@ -1,6 +1,7 @@
 """Read-only integer PCM and float WAV stem validator."""
 import argparse
 from collections import Counter
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -313,6 +314,39 @@ def handoff(root, rows, spec, directories):
             row["handoff"] = {"status": "shared candidate"}
 
 
+def offset_ms(row, spec, key):
+    """Exact observed minus expected time, even when the sample rates differ."""
+    if row[key] is None:
+        return None
+    observed = Fraction(row[key], row["sample_rate"])
+    target = Fraction(spec[key], spec["sample_rate"])
+    return str(1000 * (observed - target))
+
+
+def receipt_rows(rows, spec):
+    for index, row in enumerate(rows, 1):
+        # Avoid sharing an absolute, traversing or otherwise unsafe manifest path.
+        if "nonportable path" in row["errors"]:
+            row["path"] = f"<invalid path #{index}>"
+        row["duration_delta_ms"] = offset_ms(row, spec, "duration_frames")
+        row["start_delta_ms"] = offset_ms(row, spec, "start_samples")
+
+
+def print_observed(row):
+    if row["sample_rate"] is None:
+        print("  Observed  unavailable")
+        return
+
+    def delta(value):
+        return ("+" if value != "0" and not value.startswith("-") else "") + value + " ms"
+
+    start = "unknown"
+    if row["start_samples"] is not None:
+        start = f"{row['start_samples']} samples ({delta(row['start_delta_ms'])})"
+    print(f"  Observed  {row['sample_rate']} Hz | {row['duration_frames']} frames "
+          f"({delta(row['duration_delta_ms'])}) | BWF start {start}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path, help="JSON file relative to which stems are resolved")
@@ -321,6 +355,8 @@ def main():
                         help="fail files with unknown start metadata")
     parser.add_argument("--handoff", action="store_true",
                         help="look for possible renames beside missing files (dry run only)")
+    parser.add_argument("--receipt", action="store_true",
+                        help="include header measurements and exact timing differences")
     args = parser.parse_args()
     # Redirected output on Windows may use a legacy code page.
     sys.stdout.reconfigure(errors="backslashreplace")
@@ -340,10 +376,18 @@ def main():
             if row["alignment"] == "unknown" and not row["errors"]:
                 row["errors"].append("start unavailable")
     failures = sum(bool(row["errors"]) for row in rows)
+    if args.receipt:
+        receipt_rows(rows, spec)
     if args.json:
         expected = {k: v for k, v in spec.items() if k != "files"}
+        if args.receipt and "channels" in expected:
+            expected["channels"] = {k: v for k, v in spec["channels"].items() if portable(k)}
         print(json.dumps(dict(expected=expected, failed=failures, files=rows), indent=2))
     else:
+        if args.receipt:
+            print("StemPack Check | Handoff receipt")
+            print(f"Expected  {spec['sample_rate']} Hz | {spec['duration_frames']} frames "
+                  f"| BWF start {spec['start_samples']} samples")
         for row in rows:
             outcome = ", ".join(
                 f"{error} (expected {spec['sample_rate']} Hz, got {row['sample_rate']} Hz)"
@@ -352,6 +396,8 @@ def main():
             ) or "OK"
             name = json.dumps(row["path"], ensure_ascii="nonportable path" in row["errors"])
             print(f"{name}  {outcome}  alignment={row['alignment']}")
+            if args.receipt:
+                print_observed(row)
             if "handoff" in row:
                 report = row["handoff"]
                 if "source" in report:

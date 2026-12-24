@@ -124,6 +124,43 @@ class Check(unittest.TestCase):
         spec = dict(self.spec, files=["missing.wav", "plain.wav", "ref.wav"])
         self.assertEqual(self.handoff(spec), [{"status": "no match"}])
 
+    def test_receipt_mixed_rates(self):
+        self.assertIn("Expected  48000 Hz | 4800 frames | BWF start 48000 samples",
+                      self.cli(1, "fail.json", "--receipt"))
+        self.assertIn("44100 Hz | 2205 frames (-50 ms) | BWF start 88200 samples (+1000 ms)",
+                      self.cli(1, "fail.json", "--receipt"))
+        output = self.cli(1, "fail.json", "--receipt", "--json")
+        report = json.loads(output)
+        self.assertEqual(report["failed"], 3)
+        wrong, missing, invalid = report["files"]
+        self.assertEqual(wrong["duration_delta_ms"], "-50")
+        self.assertEqual(wrong["start_delta_ms"], "1000")
+        self.assertIsNone(missing["duration_delta_ms"])
+        self.assertIsNone(invalid["start_delta_ms"])
+        self.assertNotIn("../outside.wav", output)
+        self.assertNotIn("duration_delta_ms", self.cli(1, "fail.json", "--json"))
+
+    def test_receipt_precision_and_unknown(self):
+        (self.pack / "ref.wav").write_bytes(wave(48000, 4801, 47999))
+        ref, plain = json.loads(self.cli(1, "pass.json", "--receipt", "--json"))["files"]
+        self.assertEqual(ref["duration_delta_ms"], "1/48")
+        self.assertEqual(ref["start_delta_ms"], "-1/48")
+        self.assertEqual(plain["duration_delta_ms"], "0")
+        self.assertIsNone(plain["start_delta_ms"])
+        self.assertIn("BWF start unknown", self.cli(1, "pass.json", "--receipt"))
+
+    def test_receipt_portability(self):
+        args = ("handoff.json", "--handoff", "--receipt", "--json")
+        first = self.cli(1, *args)
+        self.assertEqual(first, self.cli(1, *args))
+        self.assertEqual(json.loads(first)["files"][0]["handoff"]["source"], "ref.wav")
+        self.assertNotIn(str(self.pack), first)
+        private = "/private/path.wav"
+        spec = dict(self.spec, files=[private], channels={private: 1})
+        (self.pack / "invalid.json").write_text(json.dumps(spec))
+        for flags in ([], ["--json"]):
+            self.assertNotIn("private", self.cli(1, "invalid.json", "--receipt", *flags))
+
     def test_mixed_channels(self):
         with wavfile.open(str(self.pack / "pair.wav"), "wb") as stream:
             stream.setparams((2, 2, 48000, 0, "NONE", ""))

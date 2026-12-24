@@ -91,7 +91,7 @@ Manifest errors with `--json` produce an object with an `error` string.
 
 ### Find a possible rename without moving files
 
-From the quickstart folder, run the following commands. Both exit 1 because
+After the quickstart, run the following commands. Both exit 1 because
 the manifest still requires `Lead.wav`.
 
 ```sh
@@ -114,6 +114,44 @@ a source shared by two targets, and conflicting manifest names also block it.
 Each missing JSON row gains a `handoff.status`, with `source` only for a
 suggestion. The row's `path` is the target. Review the source yourself.
 Metadata cannot prove which take it contains. No files are moved or written.
+
+### Share an offline receipt
+
+**StemPack Check compares WAV deliveries with a manifest and reports exact
+Broadcast Wave timing differences offline, in text or CI-ready JSON.**
+
+[ParaMix’s stem checker](https://paramix.space/pages/stem-checker) runs in
+a browser, offers a copyable report and checks signals such as peaks and
+leading silence. This CLI uses declared targets and file headers. BWF start
+is a timestamp, so it cannot tell you when the first audible sound occurs.
+
+After the quickstart, use the failing and passing manifests as a before
+and after example. They select different silent fixtures in the same folder. The first command exits 1. The second exits 0. Neither
+command repairs files. Redirect stdout to save the receipt locally.
+
+```sh
+python3 stempack_check.py demo/fail.json --receipt
+python3 stempack_check.py demo/pass.json --receipt
+python3 stempack_check.py demo/pass.json --receipt --json > receipt.json
+```
+
+The failing example gives the following comparison for `wrong.wav`.
+
+```text
+Expected  48000 Hz | 4800 frames | BWF start 48000 samples
+  Observed  44100 Hz | 2205 frames (-50 ms) | BWF start 88200 samples (+1000 ms)
+```
+
+In the passing example, `ref.wav` has zero differences and `plain.wav` has
+an unknown start. Use `--require-start` to fail on that missing evidence.
+Combine with `--handoff` to include possible renames.
+
+JSON adds `duration_delta_ms` and `start_delta_ms` per file. These are exact
+millisecond strings (for example `"-50"` or `"1/48"`) or null when unavailable.
+The checker subtracts expected time from observed time using each rate.
+Positive means longer or later. The report follows manifest order, omits
+machine paths and replaces rejected nonportable names with numbered labels.
+Review relative names before sharing. They can identify a project.
 
 ### Strict handoff
 
