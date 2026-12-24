@@ -138,6 +138,14 @@ class Check(unittest.TestCase):
         for row in self.rows(1, bad):
             self.assertEqual(row["errors"], ["nonportable path"])
 
+    def test_wrong_case_without_collision(self):
+        # A case-insensitive filesystem can resolve the file despite the typo.
+        name = "REF.wav"
+        expected = "incorrect path spelling" if (self.pack / name).exists() else "missing file"
+        row, = self.rows(1, [name])
+        self.assertEqual(row["errors"], [expected])
+        self.assertIsNone(row["duration_frames"])
+
     def test_duplicates(self):
         rows = self.rows(1, ["ref.wav", "REF.wav", "ref.wav"])
         self.assertEqual(rows[1]["errors"], ["path case collision"])

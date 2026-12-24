@@ -4,13 +4,28 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python: ['3.10', '3.12']
+        include:
+          - os: windows-latest
+            python: '3.12'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python3 -m unittest -v
+      - name: Run README examples and check the expected failure
+        shell: bash
+        run: |
+          python examples/make.py demo
+          python stempack_check.py demo/pass.json
+          python stempack_check.py demo/pass.json --json
+          status=0
+          python stempack_check.py demo/fail.json || status=$?
+          test "$status" -eq 1
+      - name: Run CLI and malformed metadata tests
+        run: python -m unittest -v

@@ -8,6 +8,8 @@ disk or contacts a service. Python 3.10+ with the standard library is sufficient
 
 From the repository root, use a fresh `demo` folder.
 Only the example builder writes fixtures. It refuses to replace a directory.
+On Windows, use `python` in place of `python3` throughout if
+`python --version` reports Python 3.10 or newer. Keep forward slashes in manifests.
 
 ```sh
 python3 examples/make.py demo
