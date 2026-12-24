@@ -13,17 +13,25 @@ def unique(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError("duplicate manifest key")
+            raise ValueError(f"duplicate manifest key {json.dumps(key)}")
         result[key] = value
     return result
 
 
 def manifest(path):
     spec = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
-    if not isinstance(spec, dict) or set(spec) - {"channels"} != {
-        "sample_rate", "duration_frames", "start_samples", "files"
-    }:
-        raise ValueError("expected sample_rate, duration_frames, start_samples and files")
+    if not isinstance(spec, dict):
+        raise ValueError("manifest must be a JSON object")
+    required = {"sample_rate", "duration_frames", "start_samples", "files"}
+    missing = required - spec.keys()
+    unknown = spec.keys() - required - {"channels"}
+    problems = []
+    if missing:
+        problems.append("missing required keys " + json.dumps(sorted(missing)))
+    if unknown:
+        problems.append("unknown keys " + json.dumps(sorted(unknown)))
+    if problems:
+        raise ValueError(", ".join(problems))
     for key in ("sample_rate", "duration_frames", "start_samples"):
         if type(spec[key]) is not int or spec[key] < (0 if key == "start_samples" else 1):
             raise ValueError(f"invalid {key}")

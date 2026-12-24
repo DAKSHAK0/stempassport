@@ -295,6 +295,23 @@ class Check(unittest.TestCase):
         row, = self.rows(1, ["bad.wav"])
         self.assertIn("RIFF length mismatch", row["errors"][0])
 
+    def test_manifest_key_diagnostics(self):
+        typo = dict(self.spec, sample_rates=self.spec["sample_rate"])
+        del typo["sample_rate"]
+        cases = [
+            ("[]", "manifest must be a JSON object"),
+            ('{"files":[],"files":[]}', 'duplicate manifest key "files"'),
+            (json.dumps(dict(self.spec, channel={})), 'unknown keys ["channel"]'),
+            (json.dumps(typo), 'missing required keys ["sample_rate"], unknown keys ["sample_rates"]'),
+            ('{"files":[]}', 'missing required keys ["duration_frames", "sample_rate", "start_samples"]'),
+        ]
+        for data, message in cases:
+            with self.subTest(data=data):
+                (self.pack / "invalid.json").write_text(data)
+                self.assertEqual(self.cli(2, "invalid.json").strip(), "ERROR " + message)
+                report = json.loads(self.cli(2, "invalid.json", "--json"))
+                self.assertEqual(report, {"error": message})
+
     def test_invalid_manifest(self):
         for data in ("{", '{"a":1,"a":2}', json.dumps(dict(self.spec, sample_rate=True))):
             (self.pack / "invalid.json").write_text(data)
