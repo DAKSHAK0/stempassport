@@ -70,6 +70,60 @@ class Check(unittest.TestCase):
             ["missing file"], ["nonportable path"]])
         self.assertEqual(before, snapshot())
 
+    def handoff(self, spec):
+        (self.pack / "scan.json").write_text(json.dumps(spec))
+        report = json.loads(self.cli(1, "scan.json", "--handoff", "--json"))
+        return [row["handoff"] for row in report["files"] if "handoff" in row]
+
+    def test_handoff_read_only(self):
+        def snapshot():
+            return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.pack.iterdir()}
+        before = snapshot()
+        self.assertNotIn("handoff", self.cli(1, "handoff.json", "--json"))
+        self.assertIn('"ref.wav" -> "Lead.wav"', self.cli(1, "handoff.json", "--handoff"))
+        report = json.loads(self.cli(1, "handoff.json", "--json", "--handoff"))
+        self.assertEqual(report["failed"], 1)
+        row = report["files"][0]
+        self.assertEqual(row["path"], "Lead.wav")
+        self.assertEqual(row["errors"], ["missing file"])
+        self.assertEqual(row["alignment"], "unknown")
+        self.assertEqual(row["handoff"], {"status": "suggestion", "source": "ref.wav"})
+        self.assertEqual(before, snapshot())
+
+    def test_handoff_ambiguity(self):
+        spec = dict(self.spec, files=["a.wav", "b.wav", "plain.wav"])
+        self.assertEqual(self.handoff(spec), [{"status": "shared candidate"}] * 2)
+        spec["channels"] = {"b.wav": 2}
+        self.assertEqual(self.handoff(spec), [{"status": "suggestion", "source": "ref.wav"},
+                                              {"status": "no match"}])
+        (self.pack / "copy.wav").write_bytes(wave(48000, 4800, 48000))
+        self.assertEqual(self.handoff(spec)[0], {"status": "ambiguous", "count": 2})
+        spec["files"] = ["b.wav", "b.wav"]
+        self.assertEqual(self.handoff(spec), [{"status": "conflicting manifest paths"}])
+
+    def test_handoff_sibling_evidence(self):
+        folder = self.pack / "Room A"
+        folder.mkdir()
+        spec = dict(self.spec, start_samples=0, files=["Room A/target.wav"])
+        for name, raw in [("bad.wav", b"bad"), ("late.wav", wave(48000, 4800, 1)),
+                          ("rate.wav", wave(44100, 4410, 0)), ("short.wav", wave(48000, 4799, 0))]:
+            (folder / name).write_bytes(raw)
+        self.assertEqual(self.handoff(spec), [{"status": "no match"}])
+        (folder / "old.WAV").write_bytes(wave(48000, 4800))
+        self.assertEqual(self.handoff(spec), [{"status": "unverified start"}])
+        (folder / "old.WAV").write_bytes(wave(48000, 4800, 0))
+        self.assertEqual(self.handoff(spec), [{"status": "suggestion", "source": "Room A/old.WAV"}])
+        spec["files"] = ["Absent/target.wav"]
+        self.assertEqual(self.handoff(spec), [{"status": "folder unavailable"}])
+
+    def test_handoff_ignores_links(self):
+        try:
+            (self.pack / "alias.wav").symlink_to(self.pack / "ref.wav")
+        except OSError:
+            self.skipTest("cannot create symbolic link")
+        spec = dict(self.spec, files=["missing.wav", "plain.wav", "ref.wav"])
+        self.assertEqual(self.handoff(spec), [{"status": "no match"}])
+
     def test_mixed_channels(self):
         with wavfile.open(str(self.pack / "pair.wav"), "wb") as stream:
             stream.setparams((2, 2, 48000, 0, "NONE", ""))

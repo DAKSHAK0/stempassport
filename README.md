@@ -63,7 +63,7 @@ The four required fields below set shared timing and rate targets.
   Names that collide after Unicode case folding and NFC normalization fail.
   Trailing spaces or periods, Windows device names, duplicate paths and
   symlinks below the root fail. Unlisted files
-  are ignored. The check does not guarantee platform-specific path length limits.
+  are ignored by default. The check does not guarantee platform-specific path length limits.
 
 ### Catch a mono export in a stereo slot
 
@@ -88,6 +88,32 @@ ordered `files` with observed values at each file's own rate, `alignment` and
 `errors`. Unavailable measurements are null. Exit 0 means no known errors,
 1 means one or more files failed, and 2 means invocation or manifest error.
 Manifest errors with `--json` produce an object with an `error` string.
+
+### Find a possible rename without moving files
+
+From the quickstart folder, run the following commands. Both exit 1 because
+the manifest still requires `Lead.wav`.
+
+```sh
+python3 stempack_check.py demo/handoff.json --handoff
+python3 stempack_check.py demo/handoff.json --handoff --json
+```
+
+```text
+"Lead.wav"  missing file  alignment=unknown
+  Possible rename (dry run)  "ref.wav" -> "Lead.wav"
+"plain.wav"  OK  alignment=unknown
+1/2 failed
+```
+
+Only `--handoff` scans the missing file's own directory for unlisted, portable
+regular WAV, WAVE, BWF or RF64 files. A proposal requires matching sample rate,
+duration, verified BWF start and any specified channel count. An otherwise
+matching file with unknown start blocks a unique proposal. Multiple candidates,
+a source shared by two targets, and conflicting manifest names also block it.
+Each missing JSON row gains a `handoff.status`, with `source` only for a
+suggestion. The row's `path` is the target. Review the source yourself.
+Metadata cannot prove which take it contains. No files are moved or written.
 
 ### Strict handoff
 

@@ -1,5 +1,6 @@
 """Read-only integer PCM and float WAV stem validator."""
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -185,7 +186,7 @@ def read_wave(stream):
     return rate, data_size // block, start, channels
 
 
-def inspect(root, name, spec, spellings, listed):
+def inspect(root, name, spec, spellings, listed, directories):
     errors = []
     row = dict(path=name, channels=None, sample_rate=None, duration_frames=None,
                start_samples=None, alignment="unknown", errors=errors)
@@ -216,7 +217,9 @@ def inspect(root, name, spec, spellings, listed):
                 errors.append("link disallowed")
                 return row
             if os.name == "nt" or sys.platform == "darwin":
-                if part in os.listdir(path.parent):
+                if path.parent not in directories:
+                    directories[path.parent] = set(os.listdir(path.parent))
+                if part in directories[path.parent]:
                     continue
                 errors.append("incorrect path spelling")
                 return row
@@ -249,12 +252,75 @@ def inspect(root, name, spec, spellings, listed):
     return row
 
 
+def handoff(root, rows, spec, directories):
+    """Annotate missing rows only. A suggestion never clears validation errors."""
+    missing = [row for row in rows if row["errors"] == ["missing file"]]
+    if not missing:
+        return
+    if any(error in {"duplicate path", "path case collision", "path normalization collision"}
+           for row in rows for error in row["errors"]):
+        for row in missing:
+            row["handoff"] = {"status": "conflicting manifest paths"}
+        return
+
+    listed = {unicodedata.normalize("NFC", name.casefold()) for name in spec["files"]}
+    folders = {}
+    claims = Counter()
+    for row in missing:
+        parent = row["path"].rpartition("/")[0]
+        if parent not in folders:
+            try:
+                directory = root / parent
+                if directory not in directories:
+                    directories[directory] = set(os.listdir(directory))
+                entries = directories[directory]
+            except OSError:
+                folders[parent] = None
+            else:
+                candidates = []
+                for entry in entries:
+                    name = f"{parent}/{entry}" if parent else entry
+                    if not entry.lower().endswith((".wav", ".wave", ".bwf", ".rf64")):
+                        continue
+                    if unicodedata.normalize("NFC", name.casefold()) in listed:
+                        continue
+                    candidate = inspect(root, name, spec, {}, set(), directories)
+                    if not candidate["errors"]:
+                        candidates.append(candidate)
+                folders[parent] = candidates
+
+        if folders[parent] is None:
+            row["handoff"] = {"status": "folder unavailable"}
+            continue
+        channels = spec.get("channels", {}).get(row["path"])
+        matches = [item for item in folders[parent]
+                   if channels is None or item["channels"] == channels]
+        claims.update(item["path"] for item in matches)
+        if not matches:
+            row["handoff"] = {"status": "no match"}
+        elif len(matches) > 1:
+            row["handoff"] = {"status": "ambiguous", "count": len(matches)}
+        elif matches[0]["alignment"] == "unknown":
+            row["handoff"] = {"status": "unverified start"}
+        else:
+            row["handoff"] = {"status": "suggestion", "source": matches[0]["path"]}
+
+    # A file shared with another missing row is ambiguous even if that row
+    # also has other options. Never break ties using directory order.
+    for row in missing:
+        source = row["handoff"].get("source")
+        if source and claims[source] > 1:
+            row["handoff"] = {"status": "shared candidate"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path, help="JSON file relative to which stems are resolved")
     parser.add_argument("--json", action="store_true", help="emit machine-readable results")
     parser.add_argument("--require-start", action="store_true",
                         help="fail files with unknown start metadata")
+    parser.add_argument("--handoff", action="store_true",
+                        help="look for possible renames beside missing files (dry run only)")
     args = parser.parse_args()
     # Redirected output on Windows may use a legacy code page.
     sys.stdout.reconfigure(errors="backslashreplace")
@@ -264,8 +330,11 @@ def main():
         print(json.dumps({"error": str(exc)}) if args.json else f"ERROR {exc}")
         return 2
 
-    spellings, listed = {}, set()
-    rows = [inspect(args.manifest.parent, name, spec, spellings, listed) for name in spec["files"]]
+    spellings, listed, directories = {}, set(), {}
+    rows = [inspect(args.manifest.parent, name, spec, spellings, listed, directories)
+            for name in spec["files"]]
+    if args.handoff:
+        handoff(args.manifest.parent, rows, spec, directories)
     if args.require_start:
         for row in rows:
             if row["alignment"] == "unknown" and not row["errors"]:
@@ -283,6 +352,15 @@ def main():
             ) or "OK"
             name = json.dumps(row["path"], ensure_ascii="nonportable path" in row["errors"])
             print(f"{name}  {outcome}  alignment={row['alignment']}")
+            if "handoff" in row:
+                report = row["handoff"]
+                if "source" in report:
+                    source = json.dumps(report["source"], ensure_ascii=False)
+                    print(f"  Possible rename (dry run)  {source} -> {name}")
+                elif "count" in report:
+                    print(f"  No rename proposed ({report['count']} candidates)")
+                else:
+                    print(f"  No rename proposed ({report['status']})")
         print(f"{failures}/{len(rows)} failed")
     return int(bool(failures))
 
