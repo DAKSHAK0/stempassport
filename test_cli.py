@@ -177,6 +177,26 @@ class Check(unittest.TestCase):
         rows = self.rows(1, ["Café/ref.wav", "Cafe\u0301/plain.wav"])
         self.assertEqual(rows[1]["errors"], ["path normalization collision"])
 
+    def test_unicode_on_disk(self):
+        folder = self.pack / "Room A"
+        folder.mkdir()
+        composed, decomposed = "Café.wav", "Cafe\u0301.wav"
+        (folder / decomposed).write_bytes(wave(48000, 4800, 48000))
+        stored, = os.listdir(folder)
+        self.assertIn(stored, (composed, decomposed))
+        alternate = composed if stored == decomposed else decomposed
+        exact, alias = f"Room A/{stored}", f"Room A/{alternate}"
+
+        # Some filesystems resolve both spellings to the same directory entry.
+        expected = "incorrect path spelling" if (self.pack / alias).exists() else "missing file"
+        wrong, = self.rows(1, [alias])
+        self.assertEqual(wrong["errors"], [expected])
+        self.assertIsNone(wrong["duration_frames"])
+        first, second = self.rows(1, [exact, alias])
+        self.assertEqual(first["errors"], [])
+        self.assertEqual(first["alignment"], "match")
+        self.assertEqual(second["errors"], ["path normalization collision"])
+
     def test_wrong_case_without_collision(self):
         # A case-insensitive filesystem can resolve the file despite the typo.
         name = "REF.wav"
