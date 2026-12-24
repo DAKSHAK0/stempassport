@@ -85,13 +85,33 @@ def read_format(stream, length):
     return channels, rate, byte_rate, block, bits
 
 
+def read_ds64(stream, size):
+    """Read only the fixed RF64 size fields, never an arbitrary size table."""
+    if stream.read(8) != b"ds64\x1c\x00\x00\x00":
+        raise ValueError("expected leading 28-byte ds64 chunk")
+    fields = stream.read(28)
+    if len(fields) != 28:
+        raise ValueError("truncated ds64")
+    riff_bytes, data_bytes, frames, entries = struct.unpack("<QQQI", fields)
+    if entries:
+        raise ValueError("unsupported ds64 size table")
+    if riff_bytes + 8 != size:
+        raise ValueError("RF64 length mismatch")
+    return data_bytes, frames
+
+
 def read_wave(stream):
     """Walk RIFF chunks without loading sample data."""
     size = os.fstat(stream.fileno()).st_size
     header = stream.read(12)
-    if len(header) != 12 or header[:4] != b"RIFF" or header[8:] != b"WAVE":
-        raise ValueError("expected RIFF WAVE")
-    if int.from_bytes(header[4:8], "little") + 8 != size:
+    if len(header) != 12 or header[:4] not in (b"RIFF", b"RF64") or header[8:] != b"WAVE":
+        raise ValueError("expected RIFF or RF64 WAVE")
+    rf64 = header[:4] == b"RF64"
+    if rf64:
+        if header[4:8] != bytes.fromhex("ffffffff"):
+            raise ValueError("missing RF64 size marker")
+        data_bytes, frames = read_ds64(stream, size)
+    elif int.from_bytes(header[4:8], "little") + 8 != size:
         raise ValueError("RIFF length mismatch")
 
     fmt = data_size = start = None
@@ -100,6 +120,15 @@ def read_wave(stream):
         if size - stream.tell() < 8:
             raise ValueError("short chunk header")
         tag, length = struct.unpack("<4sI", stream.read(8))
+        if rf64:
+            if tag == b"ds64":
+                raise ValueError("duplicate ds64")
+            if tag == b"data":
+                if length != 0xFFFFFFFF:
+                    raise ValueError("missing RF64 data size marker")
+                length = data_bytes
+            elif length == 0xFFFFFFFF:
+                raise ValueError("unsupported RF64 chunk size marker")
         end = stream.tell() + length + length % 2
         if end > size:
             raise ValueError("truncated chunk or missing pad byte")
@@ -128,6 +157,8 @@ def read_wave(stream):
     if (not channels or not rate or block != channels * (bits // 8)
             or byte_rate != rate * block or data_size % block):
         raise ValueError("inconsistent PCM layout")
+    if rf64 and frames and frames != data_size // block:
+        raise ValueError("ds64 sample count mismatch")
     if references != 1 or start is None or start >= rate * 86400:
         start = None
     return rate, data_size // block, start, channels

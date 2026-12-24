@@ -99,11 +99,15 @@ An absent timestamp stays unknown even when the target is midnight.
 
 ## Limits
 
-- Supports little-endian RIFF WAVE with one format chunk and one data chunk.
+- Supports little-endian RIFF or RF64 WAVE with one format chunk and one data chunk.
   Classic and [extensible](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible)
   headers can declare integer PCM (8/16/24/32-bit containers) or 32-bit IEEE
   float. Classic float accepts a 16-byte format or 18 bytes with zero extra size.
-  64-bit float, compressed WAV and RF64 are unsupported.
+  64-bit float and compressed WAV are unsupported.
+- [RF64](https://tech.ebu.ch/docs/tech/tech3306v1_1.pdf#page=8) requires a
+  leading 28-byte `ds64` chunk and `0xFFFFFFFF` file and data size markers.
+  The checker verifies file bounds and any nonzero frame count, skipping audio
+  by seeking. Additional size tables and BW64 are unsupported.
 - Extensible headers require a recognized subtype and consistent extension size.
   Integer precision can range from 1 bit to the container width, including
   24 valid bits in 32. Float requires 32 valid bits. A zero speaker mask leaves

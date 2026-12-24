@@ -22,6 +22,15 @@ def extensible(*, extra=22, valid=24, mask=0x3F, subtype=1, tail=0x71,
                  + chunk(b"data", bytes(data_size)))
 
 
+def rf64(count=4800, data_bytes=9600, entries=0, start=None):
+    raw = wave(48000, 4800, start)
+    marker = bytes.fromhex("ffffffff")
+    # Replace the final data chunk's size and insert a 36-byte ds64 chunk.
+    body = raw[12:].replace(b"data" + struct.pack("<I", 9600), b"data" + marker, 1)
+    fields = struct.pack("<QQQI", len(raw) + 36 - 8, data_bytes, count, entries)
+    return b"RF64" + marker + b"WAVE" + chunk(b"ds64", fields) + body
+
+
 class Check(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -205,6 +214,36 @@ class Check(unittest.TestCase):
                 self.assertIn(reason, row["errors"][0])
                 self.assertIsNone(row["channels"])
                 self.assertEqual(row["alignment"], "unknown")
+
+    def test_rf64(self):
+        path = self.pack / "small.wav"
+        for count in (0, 4800):
+            raw = rf64(count=count, start=48000)
+            path.write_bytes(raw)
+            row, = self.rows(0, [path.name])
+            self.assertEqual(row["duration_frames"], 4800)
+            self.assertEqual(row["alignment"], "match")
+            self.assertEqual(path.read_bytes(), raw)
+
+    def test_bad_rf64(self):
+        raw = rf64()
+        cases = [
+            (raw[:12] + raw[48:], "leading"),
+            (raw[:23], "truncated ds64"),
+            (raw[:4] + bytes(4) + raw[8:], "RF64 size marker"),
+            (raw[:20] + bytes(4) + raw[24:], "length mismatch"),
+            (rf64(data_bytes=2**40), "truncated chunk"),
+            (rf64(count=4799), "sample count"),
+            (rf64(entries=1), "size table"),
+            (raw[:48] + b"ds64" + raw[52:], "duplicate ds64"),
+            (raw[:76] + bytes(4) + raw[80:], "data size marker"),
+        ]
+        for content, reason in cases:
+            with self.subTest(reason=reason):
+                (self.pack / "bad.wav").write_bytes(content)
+                row, = self.rows(1, ["bad.wav"])
+                self.assertIn(reason, row["errors"][0])
+                self.assertIsNone(row["duration_frames"])
 
     def test_data_before_format(self):
         raw = wave(48000, 4800)
