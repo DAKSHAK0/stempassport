@@ -188,6 +188,45 @@ class Check(unittest.TestCase):
         spec = dict(self.spec, files=["missing.wav", "plain.wav", "ref.wav"])
         self.assertEqual(self.handoff(spec), [{"status": "no match"}])
 
+    def test_summary_distinguishes_files_and_checks(self):
+        text = self.cli(1, "fail.json", "--summary")
+        self.assertIn("Failed checks  5", text)
+        self.assertIn("3/3 failed", text)
+        output = self.cli(1, "fail.json", "--summary", "--json")
+        self.assertEqual(output, self.cli(1, "fail.json", "--summary", "--json"))
+        self.assertNotIn("../outside.wav", output)
+        report = json.loads(output)
+        self.assertEqual(report["failed"], 3)
+        self.assertEqual([row["failed_checks"] for row in report["files"]], [
+            ["sample_rate", "duration_frames", "start_samples"], ["missing_file"], ["path"]])
+        self.assertEqual(report["summary"], {
+            "require_start": False, "total_issues": 5, "unknown_starts": 0,
+            "by_check": {"sample_rate": 1, "duration_frames": 1, "start_samples": 1,
+                         "missing_file": 1, "path": 1}})
+
+    def test_summary_strict_start(self):
+        legacy = json.loads(self.cli(1, "channels.json", "--require-start", "--receipt", "--json"))
+        self.assertNotIn("summary", legacy)
+        self.assertNotIn("failed_checks", legacy["files"][0])
+        self.assertEqual(len(legacy["files"][0]["errors"]), 1)
+        strict = json.loads(self.cli(1, "channels.json", "--require-start", "--summary", "--json"))
+        self.assertEqual(strict["failed"], 1)
+        self.assertEqual(strict["files"][0]["failed_checks"], ["channels", "start_unavailable"])
+        self.assertEqual(strict["summary"]["total_issues"], 2)
+        self.assertTrue(strict["summary"]["require_start"])
+        self.assertEqual(strict["summary"]["unknown_starts"], 1)
+
+    def test_summary_optional_and_unreadable(self):
+        passing = json.loads(self.cli(0, "pass.json", "--summary", "--json"))
+        self.assertEqual(passing["summary"]["unknown_starts"], 1)
+        self.assertEqual(passing["summary"]["total_issues"], 0)
+        self.assertEqual(passing["files"][1]["failed_checks"], [])
+        for name in self.spec["files"]:
+            (self.pack / name).write_bytes(b"bad header")
+        bad = json.loads(self.cli(1, "pass.json", "--summary", "--json", "--require-start"))
+        self.assertEqual(bad["summary"]["by_check"], {"unreadable": 2})
+        self.assertEqual(bad["summary"]["unknown_starts"], 0)
+
     def test_receipt_mixed_rates(self):
         self.assertIn("Expected  48000 Hz | 4800 frames | BWF start 48000 samples",
                       self.cli(1, "fail.json", "--receipt"))

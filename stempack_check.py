@@ -191,12 +191,19 @@ def is_link(info):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
 
 
-def inspect(root, name, spec, spellings, listed, directories, *, scanning=False):
-    errors = []
+def record_failure(row, check, message):
+    row["errors"].append(message)
+    if "failed_checks" in row:
+        row["failed_checks"].append(check)
+
+
+def inspect(root, name, spec, spellings, listed, directories, *, scanning=False, summary=False):
     row = dict(path=name, channels=None, sample_rate=None, duration_frames=None,
-               start_samples=None, alignment="unknown", errors=errors)
+               start_samples=None, alignment="unknown", errors=[])
+    if summary:
+        row["failed_checks"] = []
     if not portable(name):
-        errors.append("nonportable path")
+        record_failure(row, "path", "nonportable path")
         return row
     path = root
     try:
@@ -206,12 +213,12 @@ def inspect(root, name, spec, spellings, listed, directories, *, scanning=False)
             original = spellings.setdefault(key, str(path))
             if original != str(path):
                 if unicodedata.normalize("NFC", original) == unicodedata.normalize("NFC", str(path)):
-                    errors.append("path normalization collision")
+                    record_failure(row, "path", "path normalization collision")
                 else:
-                    errors.append("path case collision")
+                    record_failure(row, "path", "path case collision")
                 return row
         if name in listed:
-            errors.append("duplicate path")
+            record_failure(row, "path", "duplicate path")
             return row
         listed.add(name)
         path = root
@@ -219,45 +226,45 @@ def inspect(root, name, spec, spellings, listed, directories, *, scanning=False)
             path /= part
             info = path.lstat()
             if is_link(info):
-                errors.append("link disallowed")
+                record_failure(row, "path", "link disallowed")
                 return row
             if os.name == "nt" or sys.platform == "darwin":
                 if path.parent not in directories:
                     directories[path.parent] = set(os.listdir(path.parent))
                 if part in directories[path.parent]:
                     continue
-                errors.append("incorrect path spelling")
+                record_failure(row, "path", "incorrect path spelling")
                 return row
         if not stat.S_ISREG(info.st_mode):
-            errors.append("expected regular file")
+            record_failure(row, "path", "expected regular file")
             return row
         with path.open("rb") as stream:
             rate, frames, start, channels = read_wave(stream)
     except (FileNotFoundError, NotADirectoryError):
         if scanning:
             raise
-        errors.append("missing file")
+        record_failure(row, "missing_file", "missing file")
         return row
     except (OSError, ValueError, struct.error) as exc:
         if scanning and isinstance(exc, OSError):
             raise
-        errors.append(f"cannot read WAV ({getattr(exc, 'strerror', None) or exc})")
+        record_failure(row, "unreadable", f"cannot read WAV ({getattr(exc, 'strerror', None) or exc})")
         return row
 
     row.update(sample_rate=rate, duration_frames=frames, start_samples=start, channels=channels)
     target = spec.get("channels", {}).get(name)
     if target is not None and channels != target:
-        errors.append(f"channel count mismatch (expected {target}, got {channels})")
+        record_failure(row, "channels", f"channel count mismatch (expected {target}, got {channels})")
     expected = spec["sample_rate"]
     if rate != expected:
-        errors.append("sample rate mismatch")
+        record_failure(row, "sample_rate", "sample rate mismatch")
     if frames * expected != spec["duration_frames"] * rate:
-        errors.append("duration mismatch")
+        record_failure(row, "duration_frames", "duration mismatch")
     if start is not None:
         aligned = start * expected == spec["start_samples"] * rate
         row["alignment"] = "match" if aligned else "mismatch"
         if not aligned:
-            errors.append("start mismatch")
+            record_failure(row, "start_samples", "start mismatch")
     return row
 
 
@@ -374,6 +381,14 @@ def print_observed(row):
           f"({delta(row['duration_delta_ms'])}) | BWF start {start}")
 
 
+def summarize(rows, require_start):
+    counts = Counter(check for row in rows for check in row["failed_checks"])
+    return dict(require_start=require_start, total_issues=counts.total(),
+                by_check=dict(sorted(counts.items())),
+                unknown_starts=sum(row["sample_rate"] is not None and row["start_samples"] is None
+                                   for row in rows))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path, help="JSON file relative to which stems are resolved")
@@ -386,7 +401,11 @@ def main():
                         help="with --handoff, search the manifest folder and its subfolders")
     parser.add_argument("--receipt", action="store_true",
                         help="include header measurements and exact timing differences")
+    parser.add_argument("--summary", action="store_true",
+                        help="include a receipt and count independent failures by check")
     args = parser.parse_args()
+    if args.summary:
+        args.receipt = True
     if args.cross_folder and not args.handoff:
         parser.error("--cross-folder requires --handoff")
     # Redirected output on Windows may use a legacy code page.
@@ -401,22 +420,28 @@ def main():
         return 2
 
     spellings, listed, directories = {}, set(), {}
-    rows = [inspect(args.manifest.parent, name, spec, spellings, listed, directories)
+    rows = [inspect(args.manifest.parent, name, spec, spellings, listed, directories,
+                    summary=args.summary)
             for name in spec["files"]]
     if args.handoff:
         handoff(args.manifest.parent, rows, spec, directories, args.cross_folder)
     if args.require_start:
         for row in rows:
-            if row["alignment"] == "unknown" and not row["errors"]:
-                row["errors"].append("start unavailable")
+            if row["sample_rate"] is not None and row["start_samples"] is None:
+                if args.summary or not row["errors"]:
+                    record_failure(row, "start_unavailable", "start unavailable")
     failures = sum(bool(row["errors"]) for row in rows)
     if args.receipt:
         receipt_rows(rows, spec)
+    summary = summarize(rows, args.require_start) if args.summary else None
     if args.json:
         expected = {k: v for k, v in spec.items() if k != "files"}
         if args.receipt and "channels" in expected:
             expected["channels"] = {k: v for k, v in spec["channels"].items() if portable(k)}
-        print(json.dumps(dict(expected=expected, failed=failures, files=rows), indent=2))
+        report = dict(expected=expected, failed=failures, files=rows)
+        if summary:
+            report["summary"] = summary
+        print(json.dumps(report, indent=2))
     else:
         if args.receipt:
             print("StemPack Check | Handoff receipt")
@@ -441,6 +466,12 @@ def main():
                     print(f"  No rename proposed ({report['count']} candidates)")
                 else:
                     print(f"  No rename proposed ({report['status']})")
+        if summary:
+            policy = "required" if summary["require_start"] else "optional"
+            print(f"Failed checks  {summary['total_issues']}")
+            for check, count in summary["by_check"].items():
+                print(f"  {check}  {count}")
+            print(f"Unknown starts in readable files  {summary['unknown_starts']} (start {policy})")
         print(f"{failures}/{len(rows)} failed")
     return int(bool(failures))
 

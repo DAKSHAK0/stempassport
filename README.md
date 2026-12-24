@@ -172,6 +172,39 @@ Positive means longer or later. The report follows manifest order, omits
 machine paths and replaces rejected nonportable names with numbered labels.
 Review relative names before sharing. They can identify a project.
 
+### Count independent failures
+
+After the quickstart, run these examples. Both exit 1. `--summary` includes
+the receipt and groups failures by check. Without it, the report is unchanged.
+
+```sh
+python3 stempack_check.py demo/fail.json --summary
+python3 stempack_check.py demo/channels.json --summary --require-start --json
+```
+
+The first receipt ends with five failed checks across three manifest entries.
+`wrong.wav` alone fails rate, duration and start. A missing file and an unsafe
+path each contribute one failure because their headers cannot be assessed.
+
+```text
+Failed checks  5
+  duration_frames  1
+  missing_file  1
+  path  1
+  sample_rate  1
+  start_samples  1
+Unknown starts in readable files  0 (start optional)
+3/3 failed
+```
+
+In the second example, `plain.wav` has two `failed_checks` entries,
+`channels` and `start_unavailable`. With strict start enabled, the summary
+records unavailable timing even on a file that already failed another check.
+The top-level `failed` count stays at 1. Use `summary.by_check` for counts by
+category and `summary.total_issues` for their sum. `summary.unknown_starts`
+counts readable files without a usable timestamp, regardless of the
+`summary.require_start` policy. An optional unknown start adds no failure.
+
 ### Strict handoff
 
 Run `python3 stempack_check.py demo/pass.json --require-start` to require
