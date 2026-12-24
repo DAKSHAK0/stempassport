@@ -51,6 +51,31 @@ def portable(name):
     return True
 
 
+PCM_SUBTYPE = bytes.fromhex("01000000 0000 1000 8000 00aa00389b71")
+
+
+def read_pcm_format(stream, length):
+    codec, channels, rate, byte_rate, block, bits = struct.unpack("<HHIIHH", stream.read(16))
+    if codec == 0xFFFE:  # WAVE_FORMAT_EXTENSIBLE
+        if length < 40:
+            raise ValueError("short extensible format")
+        extra, valid, mask, subtype = struct.unpack("<HHI16s", stream.read(24))
+        if extra != length - 18:
+            raise ValueError("inconsistent format extension length")
+        if subtype != PCM_SUBTYPE:
+            raise ValueError("expected integer PCM subtype")
+        if not 1 <= valid <= bits:
+            raise ValueError("invalid PCM precision")
+        # Zero leaves speaker positions unspecified. Only standard positions are supported.
+        if mask and (mask & ~0x3FFFF or mask.bit_count() != channels):
+            raise ValueError("invalid speaker mask")
+    elif codec != 1:
+        raise ValueError("expected integer PCM WAV")
+    if bits not in (8, 16, 24, 32):
+        raise ValueError("unsupported PCM container width")
+    return channels, rate, byte_rate, block, bits
+
+
 def read_wave(stream):
     """Walk RIFF chunks without loading sample data."""
     size = os.fstat(stream.fileno()).st_size
@@ -72,7 +97,7 @@ def read_wave(stream):
         if tag == b"fmt ":
             if fmt is not None or length < 16:
                 raise ValueError("invalid or duplicate format")
-            fmt = struct.unpack("<HHIIHH", stream.read(16))
+            fmt = read_pcm_format(stream, length)
         elif tag == b"data":
             if fmt is None:
                 raise ValueError("data before format")
@@ -90,9 +115,7 @@ def read_wave(stream):
 
     if fmt is None or data_size is None:
         raise ValueError("missing format or data")
-    codec, channels, rate, byte_rate, block, bits = fmt
-    if codec != 1 or bits not in (8, 16, 24, 32):
-        raise ValueError("expected integer PCM WAV")
+    channels, rate, byte_rate, block, bits = fmt
     if (not channels or not rate or block != channels * (bits // 8)
             or byte_rate != rate * block or data_size % block):
         raise ValueError("inconsistent PCM layout")

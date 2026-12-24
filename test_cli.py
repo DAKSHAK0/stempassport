@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,16 @@ import wave as wavfile
 from examples.make import chunk, wave
 
 ROOT = Path(__file__).resolve().parent
+
+
+def extensible(*, extra=22, valid=24, mask=0x3F, subtype=1, tail=0x71,
+               trim=0, block=24, data_size=4800 * 24):
+    # Six silent channels in 32-bit containers. Construct the GUID field by field.
+    base = struct.pack("<HHIIHH", 0xFFFE, 6, 48000, 48000 * block, block, 32)
+    guid = struct.pack("<IHH8B", subtype, 0, 16, 128, 0, 0, 170, 0, 56, 155, tail)
+    fmt = base + struct.pack("<HHI", extra, valid, mask) + guid
+    return chunk(b"RIFF", b"WAVE" + chunk(b"fmt ", fmt[:len(fmt) - trim])
+                 + chunk(b"data", bytes(data_size)))
 
 
 class Check(unittest.TestCase):
@@ -130,6 +141,38 @@ class Check(unittest.TestCase):
             self.skipTest("cannot create symbolic link")
         row, = self.rows(1, ["link/ref.wav"])
         self.assertEqual(row["errors"], ["link disallowed"])
+
+    def test_extensible_pcm(self):
+        self.spec["channels"] = {"six.wav": 6}
+        for settings in ({}, {"valid": 32, "mask": 0}):
+            with self.subTest(settings=settings):
+                (self.pack / "six.wav").write_bytes(extensible(**settings))
+                row, = self.rows(0, ["six.wav"])
+                self.assertEqual(row["duration_frames"], 4800)
+                self.assertEqual(row["channels"], 6)
+                self.assertEqual(row["alignment"], "unknown")
+
+    def test_bad_extensible_pcm(self):
+        cases = [
+            ({"trim": 1}, "short extensible"),
+            ({"extra": 21}, "extension length"),
+            ({"extra": 23}, "extension length"),
+            ({"subtype": 3}, "integer PCM subtype"),
+            ({"tail": 0}, "integer PCM subtype"),
+            ({"valid": 0}, "precision"),
+            ({"valid": 33}, "precision"),
+            ({"mask": 3}, "speaker mask"),
+            ({"mask": 0x4001F}, "speaker mask"),
+            ({"block": 18}, "PCM layout"),
+            ({"data_size": 23}, "PCM layout"),
+        ]
+        for settings, reason in cases:
+            with self.subTest(settings=settings):
+                (self.pack / "bad.wav").write_bytes(extensible(**settings))
+                row, = self.rows(1, ["bad.wav"])
+                self.assertIn(reason, row["errors"][0])
+                self.assertIsNone(row["channels"])
+                self.assertEqual(row["alignment"], "unknown")
 
     def test_data_before_format(self):
         raw = wave(48000, 4800)
