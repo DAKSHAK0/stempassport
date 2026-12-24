@@ -205,6 +205,50 @@ category and `summary.total_issues` for their sum. `summary.unknown_starts`
 counts readable files without a usable timestamp, regardless of the
 `summary.require_start` policy. An optional unknown start adds no failure.
 
+### Compare two delivery revisions offline
+
+Run this example from the repository root with a fresh `revisions` folder.
+The example builder uses temporary silent stems and leaves only two saved
+JSON summaries. Both comparisons exit 1 because issues remain.
+
+```sh
+python3 examples/revisions.py revisions
+python3 stempack_check.py --compare revisions/before.json revisions/after.json
+python3 stempack_check.py --compare revisions/before.json revisions/after.json --json
+```
+
+```text
+Resolved  1
+  "ref.wav"  sample_rate
+Persistent  1
+  "ref.wav"  duration_frames
+New  1
+  "ref.wav"  start_samples
+Unverified  0
+```
+
+Both revisions failed two checks. The second corrected the sample rate,
+remained too short and introduced a one-sample start error. The comparison
+matches exact relative paths and check names, regardless of row order.
+Persistent means the same check still fails, even if the measured value changed.
+
+For your own deliveries, save each run with `--summary --json` and the same
+`--require-start` policy. For example, run
+`python3 stempack_check.py demo/pass.json --summary --json > first.json`.
+A validation exit of 1 still produces a usable summary. Plain `--receipt`
+output lacks the check identifiers and policy needed for comparison.
+
+- `--compare` reads only the two JSON files. It never opens paths inside them.
+  JSON output groups `path` and `check` pairs under the four lowercase headings.
+- A lost measurement cannot prove a fix. If a stem becomes unreadable, its
+  previous metadata failures become unverified. A previously verified start
+  that becomes unknown is also unverified when timestamps are optional.
+- Exit 0 means no persistent, new or unverified checks. Exit 1 means at least
+  one remains. Exit 2 signals invalid or incompatible inputs. Different target
+  values, channel requirements, path sets or start policies prevent comparison.
+  Duplicate or redacted filenames and inconsistent summaries also prevent it.
+  An incompatible comparison returns an error without issue groups.
+
 ### Strict handoff
 
 Run `python3 stempack_check.py demo/pass.json --require-start` to require

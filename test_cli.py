@@ -41,8 +41,10 @@ class Check(unittest.TestCase):
         self.spec = json.loads((self.pack / "pass.json").read_text())
 
     def cli(self, code, filename="pass.json", *args, encoding="utf-8"):
-        result = subprocess.run([sys.executable, ROOT / "stempack_check.py",
-                                 self.pack / filename, *args],
+        return self.invoke(code, self.pack / filename, *args, encoding=encoding)
+
+    def invoke(self, code, *args, encoding="utf-8"):
+        result = subprocess.run([sys.executable, ROOT / "stempack_check.py", *args],
                                 capture_output=True, encoding=encoding, cwd=self.pack.parent,
                                 env=dict(os.environ, PYTHONIOENCODING=encoding))
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
@@ -187,6 +189,69 @@ class Check(unittest.TestCase):
             self.skipTest("cannot create symbolic link")
         spec = dict(self.spec, files=["missing.wav", "plain.wav", "ref.wav"])
         self.assertEqual(self.handoff(spec), [{"status": "no match"}])
+
+    def save_summary(self, name, code, manifest="pass.json", *args):
+        path = self.pack / name
+        path.write_text(self.cli(code, manifest, "--summary", "--json", *args), encoding="utf-8")
+        return path
+
+    def compare(self, code, before, after):
+        return json.loads(self.invoke(code, "--compare", before, after, "--json"))
+
+    def test_compare_revisions(self):
+        folder = self.pack / "receipts"
+        subprocess.run([sys.executable, ROOT / "examples/revisions.py", folder], check=True)
+        before, after = folder / "before.json", folder / "after.json"
+        old = before.read_bytes()
+        data = json.loads(after.read_bytes())
+        data["files"].reverse()
+        after.write_text(json.dumps(data), encoding="utf-16")
+        current = after.read_bytes()
+        report = self.compare(1, before, after)
+        self.assertEqual(report, {
+            "resolved": [{"path": "ref.wav", "check": "sample_rate"}],
+            "persistent": [{"path": "ref.wav", "check": "duration_frames"}],
+            "new": [{"path": "ref.wav", "check": "start_samples"}],
+            "unverified": []})
+        self.assertIn("Persistent  1", self.invoke(1, "--compare", before, after))
+        self.assertEqual((old, current), (before.read_bytes(), after.read_bytes()))
+
+    def test_compare_lost_evidence(self):
+        good = self.save_summary("good.json", 0)
+        ref = self.pack / "ref.wav"
+        ref.write_bytes(wave(48000, 4800, 48001))
+        late = self.save_summary("late.json", 1)
+        ref.write_bytes(wave(48000, 4800))
+        unknown = self.save_summary("unknown.json", 0)
+        ref.write_bytes(b"unreadable")
+        broken = self.save_summary("broken.json", 1)
+        issue = [{"path": "ref.wav", "check": "start_samples"}]
+        self.assertEqual(self.compare(0, late, good)["resolved"], issue)
+        for old, new in [(good, unknown), (late, unknown), (late, broken)]:
+            result = self.compare(1, old, new)
+            self.assertEqual(result["resolved"], [])
+            self.assertEqual(result["unverified"], issue)
+
+    def test_compare_incompatible(self):
+        good = self.save_summary("good.json", 0)
+        strict = self.save_summary("strict.json", 1, "pass.json", "--require-start")
+        other = self.save_summary("other.json", 1, "channels.json")
+        spec = dict(self.spec, channels={"ref.wav": 1})
+        (self.pack / "changed.json").write_text(json.dumps(spec))
+        changed = self.save_summary("targets.json", 0, "changed.json")
+        for path in [strict, other, changed]:
+            result = self.compare(2, good, path)
+            self.assertEqual(list(result), ["error"])
+            self.assertIn("incompatible manifest", result["error"])
+        invalid = self.pack / "invalid.json"
+        data = json.loads(good.read_bytes())
+        plain = self.cli(0, "pass.json", "--receipt", "--json")
+        for content in ["{", "[]", plain, json.dumps(dict(data, failed=1)),
+                        json.dumps(dict(data, schema=99)), json.dumps(dict(data, files=data["files"] * 2))]:
+            invalid.write_text(content)
+            result = self.compare(2, good, invalid)
+            self.assertEqual(list(result), ["error"])
+            self.assertIn("incompatible schema", result["error"])
 
     def test_summary_distinguishes_files_and_checks(self):
         text = self.cli(1, "fail.json", "--summary")

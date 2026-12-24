@@ -22,7 +22,10 @@ def unique(pairs):
 
 
 def manifest(path):
-    spec = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    return validate_spec(json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique))
+
+
+def validate_spec(spec):
     if not isinstance(spec, dict):
         raise ValueError("manifest must be a JSON object")
     required = {"sample_rate", "duration_frames", "start_samples", "files"}
@@ -252,7 +255,13 @@ def inspect(root, name, spec, spellings, listed, directories, *, scanning=False,
         return row
 
     row.update(sample_rate=rate, duration_frames=frames, start_samples=start, channels=channels)
-    target = spec.get("channels", {}).get(name)
+    return check_metadata(row, spec)
+
+
+def check_metadata(row, spec):
+    rate, frames = row["sample_rate"], row["duration_frames"]
+    start, channels = row["start_samples"], row["channels"]
+    target = spec.get("channels", {}).get(row["path"])
     if target is not None and channels != target:
         record_failure(row, "channels", f"channel count mismatch (expected {target}, got {channels})")
     expected = spec["sample_rate"]
@@ -389,9 +398,100 @@ def summarize(rows, require_start):
                                    for row in rows))
 
 
+def validate_saved_row(row, spec, strict):
+    """Check recorded evidence without opening any paths from the receipt."""
+    checks, errors = row["failed_checks"], row["errors"]
+    if not isinstance(checks, list) or not isinstance(errors, list) or len(checks) != len(errors):
+        raise ValueError
+    if not all(isinstance(message, str) and message for message in errors):
+        raise ValueError
+    rate, frames = row["sample_rate"], row["duration_frames"]
+    start, channels = row["start_samples"], row["channels"]
+    if rate is None:
+        if (checks not in (["missing_file"], ["unreadable"], ["path"])
+                or any(v is not None for v in (frames, start, channels))
+                or row["alignment"] != "unknown"):
+            raise ValueError
+    else:
+        if (type(rate) is not int or rate <= 0 or type(frames) is not int or frames < 0
+                or type(channels) is not int or not 1 <= channels <= 65535
+                or (start is not None and (type(start) is not int or not 0 <= start < 86400 * rate))):
+            raise ValueError
+        verified = check_metadata(dict(row, errors=[], failed_checks=[], alignment="unknown"), spec)
+        if strict and start is None:
+            verified["failed_checks"].append("start_unavailable")
+        if checks != verified["failed_checks"] or row["alignment"] != verified["alignment"]:
+            raise ValueError
+    if (row["duration_delta_ms"] != offset_ms(row, spec, "duration_frames")
+            or row["start_delta_ms"] != offset_ms(row, spec, "start_samples")):
+        raise ValueError
+
+
+def load_summary(path):
+    try:
+        report = json.loads(path.read_bytes(), object_pairs_hook=unique)
+        if set(report) != {"expected", "files", "failed", "summary"}:
+            raise ValueError
+        rows = report["files"]
+        strict = report["summary"]["require_start"]
+        if (type(strict) is not bool or not isinstance(rows, list)
+                or not isinstance(report["expected"], dict) or "files" in report["expected"]):
+            raise ValueError
+        names = [row["path"] for row in rows]
+        spec = validate_spec(dict(report["expected"], files=names))
+        if len(set(names)) != len(names) or not all(map(portable, names)):
+            raise ValueError
+        for row in rows:
+            validate_saved_row(row, spec, strict)
+        if (type(report["failed"]) is not int
+                or report["failed"] != sum(bool(row["errors"]) for row in rows)
+                or report["summary"] != summarize(rows, strict)):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
+        raise ValueError("incompatible schema: use --summary --json with unique, portable paths") from None
+    return report["expected"], strict, {row["path"]: row for row in rows}
+
+
+def compare_receipts(paths, as_json):
+    old_spec, old_strict, old = load_summary(paths[0])
+    spec, strict, current = load_summary(paths[1])
+    if old_spec != spec or old.keys() != current.keys():
+        raise ValueError("incompatible manifest: expected targets or file paths differ")
+    if old_strict != strict:
+        raise ValueError("incompatible manifest: --require-start policies differ")
+
+    changes = {"resolved": [], "persistent": [], "new": [], "unverified": []}
+    for name in sorted(current):
+        previous = set(old[name]["failed_checks"])
+        row = current[name]
+        present = set(row["failed_checks"])
+        if (not strict and old[name]["alignment"] == "match"
+                and row["sample_rate"] is not None and row["start_samples"] is None):
+            changes["unverified"].append({"path": name, "check": "start_samples"})
+        for check in sorted(previous | present):
+            if check in present:
+                group = "persistent" if check in previous else "new"
+            elif row["sample_rate"] is None or (
+                    check in ("start_samples", "start_unavailable") and row["start_samples"] is None):
+                group = "unverified"
+            else:
+                group = "resolved"
+            changes[group].append({"path": name, "check": check})
+    if as_json:
+        print(json.dumps(changes, indent=2))
+    else:
+        for group, issues in changes.items():
+            print(f"{group.capitalize()}  {len(issues)}")
+            for item in issues:
+                print(f"  {json.dumps(item['path'], ensure_ascii=False)}  {item['check']}")
+    return int(any(changes[key] for key in ("persistent", "new", "unverified")))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("manifest", type=Path, help="JSON file relative to which stems are resolved")
+    parser.add_argument("--compare", nargs=2, type=Path, metavar=("BEFORE", "AFTER"),
+                        help="compare saved --summary --json receipts without reading stems")
+    parser.add_argument("manifest", nargs="?", type=Path, help="JSON file relative to which stems are resolved")
     parser.add_argument("--json", action="store_true", help="emit machine-readable results")
     parser.add_argument("--require-start", action="store_true",
                         help="fail files with unknown start metadata")
@@ -404,6 +504,12 @@ def main():
     parser.add_argument("--summary", action="store_true",
                         help="include a receipt and count independent failures by check")
     args = parser.parse_args()
+    if args.compare:
+        if any((args.manifest, args.summary, args.receipt, args.require_start,
+                args.handoff, args.cross_folder)):
+            parser.error("--compare accepts only two receipts and optional --json")
+    elif not args.manifest:
+        parser.error("a manifest or --compare BEFORE AFTER is required")
     if args.summary:
         args.receipt = True
     if args.cross_folder and not args.handoff:
@@ -411,6 +517,8 @@ def main():
     # Redirected output on Windows may use a legacy code page.
     sys.stdout.reconfigure(errors="backslashreplace")
     try:
+        if args.compare:
+            return compare_receipts(args.compare, args.json)
         if args.cross_folder and (is_link(args.manifest.parent.lstat())
                                   or is_link(args.manifest.lstat())):
             raise ValueError("cross-folder search requires a non-link root and manifest")
