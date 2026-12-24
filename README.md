@@ -57,9 +57,12 @@ The four required fields below set shared timing and rate targets.
   rate. Here the target is one second. Duration and start are compared as
   exact times, even when a file has the wrong rate. A one-sample difference fails.
 - Use forward slashes and relative names with exact case. Each component may
-  contain 1–255 ASCII letters, digits, spaces, periods, underscores, hyphens
-  or parentheses. Trailing spaces or periods, Windows device names, duplicate
-  paths, case collisions and symlinks below the root fail. Unlisted files
+  contain Unicode letters, combining marks, decimal digits, ordinary spaces,
+  periods, underscores, hyphens or parentheses, up to 255 UTF-8 bytes.
+  For example, `Room A/Café 02.wav` is valid. Use the exact spelling on disk.
+  Names that collide after Unicode case folding and NFC normalization fail.
+  Trailing spaces or periods, Windows device names, duplicate paths and
+  symlinks below the root fail. Unlisted files
   are ignored. The check does not guarantee platform-specific path length limits.
 
 ### Catch a mono export in a stereo slot

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -39,10 +40,11 @@ class Check(unittest.TestCase):
         subprocess.run([sys.executable, ROOT / "examples/make.py", self.pack], check=True)
         self.spec = json.loads((self.pack / "pass.json").read_text())
 
-    def cli(self, code, filename="pass.json", *args):
+    def cli(self, code, filename="pass.json", *args, encoding="utf-8"):
         result = subprocess.run([sys.executable, ROOT / "stempack_check.py",
                                  self.pack / filename, *args],
-                                capture_output=True, text=True, cwd=self.pack.parent)
+                                capture_output=True, encoding=encoding, cwd=self.pack.parent,
+                                env=dict(os.environ, PYTHONIOENCODING=encoding))
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         self.assertFalse(result.stderr)
         return result.stdout
@@ -148,6 +150,32 @@ class Check(unittest.TestCase):
                "a?b", "x.", "x ", r"a\b", "a/../b"]
         for row in self.rows(1, bad):
             self.assertEqual(row["errors"], ["nonportable path"])
+
+    def test_unicode_handoff(self):
+        names = ["Room A/Lead 01.wav", "Room A/Café 02.wav", "Room A/声 03.wav"]
+        (self.pack / "Room A").mkdir()
+        for name in names:
+            (self.pack / name).write_bytes(wave(48000, 4800, 48000))
+        spec = dict(self.spec, files=names, channels={names[2]: 1})
+        (self.pack / "pack.json").write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+        text = self.cli(0, "pack.json")
+        for name in names:
+            self.assertIn(f'"{name}"  OK  alignment=match', text)
+        escaped = self.cli(0, "pack.json", encoding="ascii")
+        self.assertIn(r'Room A/\u58f0 03.wav', escaped)
+        report = json.loads(self.cli(0, "pack.json", "--json", encoding="ascii"))
+        self.assertEqual([row["path"] for row in report["files"]], names)
+        self.assertIn("ERROR", self.cli(2, "不存在.json", encoding="ascii"))
+
+    def test_unicode_path_guards(self):
+        bad = ["COM¹.wav", "a\u202eb.wav", "声" * 86, "a\u0000b"]
+        for row in self.rows(1, bad):
+            self.assertEqual(row["errors"], ["nonportable path"])
+        rows = self.rows(1, ["Café.wav", "Cafe\u0301.wav", "CAFÉ.wav"])
+        self.assertEqual(rows[1]["errors"], ["path normalization collision"])
+        self.assertEqual(rows[2]["errors"], ["path case collision"])
+        rows = self.rows(1, ["Café/ref.wav", "Cafe\u0301/plain.wav"])
+        self.assertEqual(rows[1]["errors"], ["path normalization collision"])
 
     def test_wrong_case_without_collision(self):
         # A case-insensitive filesystem can resolve the file despite the typo.

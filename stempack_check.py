@@ -7,6 +7,7 @@ import re
 import stat
 import struct
 import sys
+import unicodedata
 
 
 def unique(pairs):
@@ -49,9 +50,13 @@ def manifest(path):
 
 
 def portable(name):
-    # Conservative ASCII subset shared by common desktop filesystems.
     for part in name.split("/"):
-        if not re.fullmatch(r"[A-Za-z0-9_.() -]{1,255}", part) or part.endswith((" ", ".")):
+        if not part or part.endswith((" ", ".")):
+            return False
+        if any(c not in "_.() -" and not c.isalpha() and not c.isdecimal()
+               and not unicodedata.category(c).startswith("M") for c in part):
+            return False
+        if len(part.encode("utf-8")) > 255:
             return False
         base = part.split(".")[0].rstrip().upper()
         if re.fullmatch(r"CON|AUX|PRN|NUL|COM[1-9]|LPT[1-9]", base):
@@ -191,9 +196,13 @@ def inspect(root, name, spec, spellings, listed):
     try:
         for part in name.split("/"):
             path /= part
-            key = str(path).lower()
-            if spellings.setdefault(key, str(path)) != str(path):
-                errors.append("path case collision")
+            key = unicodedata.normalize("NFC", str(path).casefold())
+            original = spellings.setdefault(key, str(path))
+            if original != str(path):
+                if unicodedata.normalize("NFC", original) == unicodedata.normalize("NFC", str(path)):
+                    errors.append("path normalization collision")
+                else:
+                    errors.append("path case collision")
                 return row
         if name in listed:
             errors.append("duplicate path")
@@ -247,6 +256,8 @@ def main():
     parser.add_argument("--require-start", action="store_true",
                         help="fail files with unknown start metadata")
     args = parser.parse_args()
+    # Redirected output on Windows may use a legacy code page.
+    sys.stdout.reconfigure(errors="backslashreplace")
     try:
         spec = manifest(args.manifest)
     except (OSError, ValueError, RecursionError) as exc:
@@ -270,7 +281,8 @@ def main():
                 if error == "sample rate mismatch" else error
                 for error in row["errors"]
             ) or "OK"
-            print(f"{json.dumps(row['path'])}  {outcome}  alignment={row['alignment']}")
+            name = json.dumps(row["path"], ensure_ascii="nonportable path" in row["errors"])
+            print(f"{name}  {outcome}  alignment={row['alignment']}")
         print(f"{failures}/{len(rows)} failed")
     return int(bool(failures))
 
