@@ -1,6 +1,6 @@
 # StemPack Check
 
-Check a folder of PCM WAV stems before handing it off. One local Python script
+Check a folder of integer PCM or 32-bit float WAV stems before handing it off. One local Python script
 reads the manifest and file headers. It never edits media, creates reports on
 disk or contacts a service. Python 3.10+ with the standard library is sufficient.
 
@@ -99,14 +99,17 @@ An absent timestamp stays unknown even when the target is midnight.
 
 ## Limits
 
-- Supports little-endian RIFF WAVE with one integer PCM format (classic or
-  [WAVE_FORMAT_EXTENSIBLE](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible))
-  and one data chunk. Float and RF64 fail. Frame sizes use the 8/16/24/32-bit
-  container width, so 24 valid bits in a 32-bit container work.
-- Extensible headers must declare the PCM subtype, a consistent extension size
-  and 1 to the container width in valid bits. A zero speaker mask leaves positions
-  unspecified. Other masks must use one standard position per channel (bits 0–17).
-  Checks cover headers and frame boundaries without decoding audio.
+- Supports little-endian RIFF WAVE with one format chunk and one data chunk.
+  Classic and [extensible](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible)
+  headers can declare integer PCM (8/16/24/32-bit containers) or 32-bit IEEE
+  float. Classic float accepts a 16-byte format or 18 bytes with zero extra size.
+  64-bit float, compressed WAV and RF64 are unsupported.
+- Extensible headers require a recognized subtype and consistent extension size.
+  Integer precision can range from 1 bit to the container width, including
+  24 valid bits in 32. Float requires 32 valid bits. A zero speaker mask leaves
+  positions unspecified. Other masks must use one standard position per channel
+  (bits 0–17). Duration comes from data bytes and frame width. The checker
+  skips sample data and cannot detect clipping, NaNs or other signal issues.
 - Start comes only from one structurally usable Broadcast Wave `bext` chunk
   (versions 0–2, at least 602 bytes). See [EBU Tech 3285](https://tech.ebu.ch/docs/tech/tech3285.pdf#page=11).
   Missing, short, duplicate, unsupported or out-of-day references yield

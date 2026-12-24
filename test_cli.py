@@ -142,6 +142,38 @@ class Check(unittest.TestCase):
         row, = self.rows(1, ["link/ref.wav"])
         self.assertEqual(row["errors"], ["link disallowed"])
 
+    def test_float_headers(self):
+        base = struct.pack("<HHIIHH", 3, 2, 48000, 384000, 8, 32)
+        fact = chunk(b"fact", struct.pack("<I", 4800))
+        for suffix in (b"", bytes(2)):
+            raw = chunk(b"RIFF", b"WAVE" + chunk(b"fmt ", base + suffix)
+                        + fact + chunk(b"data", bytes(4800 * 8)))
+            path = self.pack / "float.wav"
+            path.write_bytes(raw)
+            (self.pack / "six.wav").write_bytes(extensible(subtype=3, valid=32))
+            rows = self.rows(0, ["float.wav", "six.wav", "ref.wav"])
+            self.assertEqual([r["channels"] for r in rows], [2, 6, 1])
+            self.assertEqual([r["duration_frames"] for r in rows], [4800] * 3)
+            self.assertEqual([r["alignment"] for r in rows], ["unknown", "unknown", "match"])
+            self.assertEqual(path.read_bytes(), raw)
+
+    def test_bad_float_headers(self):
+        for bits, block, suffix, reason in (
+            (16, 4, b"", "32-bit IEEE float"),
+            (64, 16, b"", "32-bit IEEE float"),
+            (32, 4, b"", "PCM layout"),
+            (32, 8, bytes(1), "format extension"),
+            (32, 8, bytes([1, 0]), "format extension"),
+        ):
+            with self.subTest(bits=bits, block=block, suffix=suffix):
+                fmt = struct.pack("<HHIIHH", 3, 2, 48000, 48000 * block, block, bits)
+                raw = chunk(b"RIFF", b"WAVE" + chunk(b"fmt ", fmt + suffix)
+                            + chunk(b"data", bytes(4800 * block)))
+                (self.pack / "bad.wav").write_bytes(raw)
+                row, = self.rows(1, ["bad.wav"])
+                self.assertIn(reason, row["errors"][0])
+                self.assertIsNone(row["duration_frames"])
+
     def test_extensible_pcm(self):
         self.spec["channels"] = {"six.wav": 6}
         for settings in ({}, {"valid": 32, "mask": 0}):
@@ -157,8 +189,8 @@ class Check(unittest.TestCase):
             ({"trim": 1}, "short extensible"),
             ({"extra": 21}, "extension length"),
             ({"extra": 23}, "extension length"),
-            ({"subtype": 3}, "integer PCM subtype"),
-            ({"tail": 0}, "integer PCM subtype"),
+            ({"subtype": 3}, "32-bit IEEE float"),
+            ({"tail": 0}, "unsupported WAV subtype"),
             ({"valid": 0}, "precision"),
             ({"valid": 33}, "precision"),
             ({"mask": 3}, "speaker mask"),

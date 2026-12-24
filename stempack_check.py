@@ -1,4 +1,4 @@
-"""Read-only PCM WAV stem validator."""
+"""Read-only integer PCM and float WAV stem validator."""
 import argparse
 import json
 import os
@@ -51,26 +51,35 @@ def portable(name):
     return True
 
 
+FLOAT_SUBTYPE = bytes.fromhex("03000000 0000 1000 8000 00aa00389b71")
 PCM_SUBTYPE = bytes.fromhex("01000000 0000 1000 8000 00aa00389b71")
 
 
-def read_pcm_format(stream, length):
+def read_format(stream, length):
     codec, channels, rate, byte_rate, block, bits = struct.unpack("<HHIIHH", stream.read(16))
+    valid = bits
     if codec == 0xFFFE:  # WAVE_FORMAT_EXTENSIBLE
         if length < 40:
             raise ValueError("short extensible format")
         extra, valid, mask, subtype = struct.unpack("<HHI16s", stream.read(24))
         if extra != length - 18:
             raise ValueError("inconsistent format extension length")
-        if subtype != PCM_SUBTYPE:
-            raise ValueError("expected integer PCM subtype")
+        if subtype not in (PCM_SUBTYPE, FLOAT_SUBTYPE):
+            raise ValueError("unsupported WAV subtype")
+        codec = 3 if subtype == FLOAT_SUBTYPE else 1
         if not 1 <= valid <= bits:
             raise ValueError("invalid PCM precision")
         # Zero leaves speaker positions unspecified. Only standard positions are supported.
         if mask and (mask & ~0x3FFFF or mask.bit_count() != channels):
             raise ValueError("invalid speaker mask")
+    elif codec == 3:
+        # Classic float writers use either the base format or a zero-length extension.
+        if length != 16 and (length != 18 or stream.read(2) != bytes(2)):
+            raise ValueError("invalid float format extension")
     elif codec != 1:
-        raise ValueError("expected integer PCM WAV")
+        raise ValueError("expected integer PCM or IEEE float WAV")
+    if codec == 3 and (bits != 32 or valid != 32):
+        raise ValueError("expected 32-bit IEEE float")
     if bits not in (8, 16, 24, 32):
         raise ValueError("unsupported PCM container width")
     return channels, rate, byte_rate, block, bits
@@ -97,7 +106,7 @@ def read_wave(stream):
         if tag == b"fmt ":
             if fmt is not None or length < 16:
                 raise ValueError("invalid or duplicate format")
-            fmt = read_pcm_format(stream, length)
+            fmt = read_format(stream, length)
         elif tag == b"data":
             if fmt is None:
                 raise ValueError("data before format")
