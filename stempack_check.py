@@ -20,7 +20,7 @@ def unique(pairs):
 
 def manifest(path):
     spec = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
-    if not isinstance(spec, dict) or set(spec) != {
+    if not isinstance(spec, dict) or set(spec) - {"channels"} != {
         "sample_rate", "duration_frames", "start_samples", "files"
     }:
         raise ValueError("expected sample_rate, duration_frames, start_samples and files")
@@ -32,6 +32,11 @@ def manifest(path):
     files = spec["files"]
     if not isinstance(files, list) or not files or not all(isinstance(p, str) for p in files):
         raise ValueError("files must be a nonempty list of strings")
+    channels = spec.get("channels", {})
+    if not isinstance(channels, dict) or channels.keys() - set(files):
+        raise ValueError("channels must map listed file paths to channel counts")
+    if any(type(n) is not int or not 1 <= n <= 65535 for n in channels.values()):
+        raise ValueError("channel counts must be integers from 1 to 65535")
     return spec
 
 
@@ -91,12 +96,12 @@ def read_wave(stream):
         raise ValueError("inconsistent PCM layout")
     if references != 1 or start is None or start >= rate * 86400:
         start = None
-    return rate, data_size // block, start
+    return rate, data_size // block, start, channels
 
 
 def inspect(root, name, spec, spellings, listed):
     errors = []
-    row = dict(path=name, sample_rate=None, duration_frames=None,
+    row = dict(path=name, channels=None, sample_rate=None, duration_frames=None,
                start_samples=None, alignment="unknown", errors=errors)
     if not portable(name):
         errors.append("nonportable path")
@@ -129,7 +134,7 @@ def inspect(root, name, spec, spellings, listed):
             errors.append("expected regular file")
             return row
         with path.open("rb") as stream:
-            rate, frames, start = read_wave(stream)
+            rate, frames, start, channels = read_wave(stream)
     except (FileNotFoundError, NotADirectoryError):
         errors.append("missing file")
         return row
@@ -137,7 +142,10 @@ def inspect(root, name, spec, spellings, listed):
         errors.append(f"cannot read WAV ({getattr(exc, 'strerror', None) or exc})")
         return row
 
-    row.update(sample_rate=rate, duration_frames=frames, start_samples=start)
+    row.update(sample_rate=rate, duration_frames=frames, start_samples=start, channels=channels)
+    target = spec.get("channels", {}).get(name)
+    if target is not None and channels != target:
+        errors.append(f"channel count mismatch (expected {target}, got {channels})")
     expected = spec["sample_rate"]
     if rate != expected:
         errors.append("sample rate mismatch")

@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import wave as wavfile
 
 from examples.make import chunk, wave
 
@@ -43,6 +44,28 @@ class Check(unittest.TestCase):
             ["sample rate mismatch", "duration mismatch", "start mismatch"],
             ["missing file"], ["nonportable path"]])
         self.assertEqual(before, snapshot())
+
+    def test_mixed_channels(self):
+        with wavfile.open(str(self.pack / "pair.wav"), "wb") as stream:
+            stream.setparams((2, 2, 48000, 0, "NONE", ""))
+            stream.writeframes(bytes(4800 * 4))
+        files = ["ref.wav", "pair.wav", "plain.wav"]
+        self.spec["channels"] = {"ref.wav": 1, "pair.wav": 2}
+        rows = self.rows(0, files)
+        self.assertEqual([r["channels"] for r in rows], [1, 2, 1])
+        self.assertEqual(rows[1]["alignment"], "unknown")
+        self.spec["channels"]["plain.wav"] = 2
+        report = self.rows(1, files)
+        self.assertEqual(report[2]["errors"], ["channel count mismatch (expected 2, got 1)"])
+        self.assertEqual(report[2]["alignment"], "unknown")
+        self.assertIn("expected 2, got 1", self.cli(1, "test.json"))
+
+    def test_invalid_channels(self):
+        for counts in (None, {"typo.wav": 2}, {"ref.wav": True}, {"ref.wav": 0},
+                       {"ref.wav": 65536}, {"ref.wav": "2"}):
+            with self.subTest(counts=counts):
+                (self.pack / "bad.json").write_text(json.dumps(dict(self.spec, channels=counts)))
+                self.assertIn("error", json.loads(self.cli(2, "bad.json", "--json")))
 
     def test_start(self):
         ref, plain = self.rows(0, ["ref.wav", "plain.wav"])

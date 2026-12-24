@@ -38,7 +38,7 @@ The last command intentionally exits 1 and prints
 
 Place a UTF-8 JSON manifest in the stem folder and run
 `python3 stempack_check.py /path/to/pack/manifest.json --json`.
-All four fields are required. Every listed stem shares the same target.
+The four required fields below set shared timing and rate targets.
 
 ```json
 {
@@ -59,6 +59,16 @@ All four fields are required. Every listed stem shares the same target.
   or parentheses. Trailing spaces or periods, Windows device names, duplicate
   paths, case collisions and symlinks below the root fail. Unlisted files
   are ignored. The check does not guarantee platform-specific path length limits.
+
+### Catch a mono export in a stereo slot
+
+Add an optional top-level field such as
+`"channels": {"ref.wav": 1, "room/plain.wav": 2}` to the manifest above.
+Keys must match listed paths exactly. Omit a path to skip its count check.
+JSON reports each file’s observed `channels` even without a target, or null
+when unreadable. A mismatch fails with the expected and actual counts.
+Two channels alone cannot establish speaker order or distinguish stereo
+from dual mono.
 
 JSON on stdout includes `expected`, a count of failed files in `failed`, and
 ordered `files` with observed values at each file's own rate, `alignment` and
