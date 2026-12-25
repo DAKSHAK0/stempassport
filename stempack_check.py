@@ -22,7 +22,7 @@ def unique(pairs):
 
 
 def manifest(path):
-    return validate_spec(json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique))
+    return validate_spec(json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique))
 
 
 def validate_spec(spec):

@@ -56,6 +56,12 @@ class Check(unittest.TestCase):
         (self.pack / "test.json").write_text(json.dumps(self.spec))
         return json.loads(self.cli(code, "test.json", "--json"))["files"]
 
+    def test_utf8_bom_manifest(self):
+        path = self.pack / "bom.json"
+        path.write_text(json.dumps(self.spec), encoding="utf-8-sig")
+        self.assertEqual(json.loads(self.cli(0, "bom.json", "--json")),
+                         json.loads(self.cli(0, "pass.json", "--json")))
+
     def test_examples_read_only(self):
         def snapshot():
             return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.pack.iterdir()}
